@@ -79,11 +79,12 @@ KOVE_KEYSTORE_PASSWORD=… KOVE_KEY_ALIAS=… KOVE_KEY_PASSWORD=… \
 
 ### Interface
 
-The home screen is a full-screen map (maps.benzos.uk in `minimal=1&lang=en&voice=0` mode)
-with compact overlays for bike connection, native English destination search, and the
-"Send navigation to TFT" action. The remaining tools (Mirror, Console, Info, daylight theme,
-language) live behind the MENU button. The map's category chips are removed from the maps
-project; navigation voices are disabled for the embedded map via `voice=0`.
+The app is **English-only**. The home screen is a full-screen "Night Watch Chart" map
+(maps.benzos.uk in `minimal=1&lang=en&voice=0&couriers=0&notes=0&theme=dark&chart=binnacle`
+mode) with machined graphite/ivory/amber overlays: a connection capsule, native English
+destination search, a prominent "Send to TFT" action, and a MENU sheet for Mirror, Console,
+Info and day/night theme. Couriers, notes, category chips and navigation voices are all
+disabled. The map uses the custom binnacle dark/light styles and an amber route line.
 
 ## Use `:core` in your own app
 

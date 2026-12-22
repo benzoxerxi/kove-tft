@@ -1,4 +1,5 @@
 package com.benzos.kovetft.core
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -118,28 +119,21 @@ object LogStore {
     fun shareLatest(ctx: Context) {
         val f = latestFile()
         if (f != null && f.exists() && f.length() > 0) {
-            val uri: Uri? = try {
-                // Host apps normally declare a FileProvider with authority "${applicationId}.files".
-                FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
-            } catch (_: Exception) {
-                null
+            val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+            val i = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Kove TFT log — ${f.name}")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            if (uri != null) {
-                val i = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, "Kove TFT log — ${f.name}")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                ctx.startActivity(Intent.createChooser(i, "Share Kove TFT log"))
-                return
+            ctx.startActivity(Intent.createChooser(i, "Share Kove TFT log"))
+        } else {
+            val text = buildText(entries)
+            val i = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text.ifBlank { "(empty log)" })
             }
+            ctx.startActivity(Intent.createChooser(i, "Share Kove TFT log"))
         }
-        val text = buildText(entries)
-        val i = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, text.ifBlank { "(empty log)" })
-        }
-        ctx.startActivity(Intent.createChooser(i, "Share Kove TFT log"))
     }
 }

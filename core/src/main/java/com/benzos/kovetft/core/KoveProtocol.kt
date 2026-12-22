@@ -1,4 +1,5 @@
 package com.benzos.kovetft.core
+
 import org.json.JSONObject
 
 data class KoveMessage(

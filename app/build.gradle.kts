@@ -21,8 +21,8 @@ android {
         applicationId = "com.benzos.kovetft"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.7.1"
+        versionCode = 19
+        versionName = "0.7.3"
         buildConfigField("String", "KOVE_INGEST_URL", q(ingestUrl))
         buildConfigField("String", "KOVE_INGEST_KEY", q(ingestKey))
     }
@@ -67,6 +67,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")

@@ -1,4 +1,5 @@
 package com.benzos.kovetft.core
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -78,7 +79,7 @@ object KoveWifi {
         lastError = ""
         usingSystemWifi = false
         if (targetSsid.isBlank()) {
-            fail("Wi-Fi SSID ცარიელია")
+            fail("Wi-Fi SSID is empty")
             return
         }
         if (!hasPermissions(app)) {
@@ -133,7 +134,7 @@ object KoveWifi {
                 main.post {
                     log("local-only Wi-Fi request unavailable (dashboard did not accept in time)")
                     if (useActiveWifi(app, cm, targetSsid, onReady)) return@post
-                    fail("Wi-Fi ვერ დაუკავშირდა — SSID/პაროლი შეამოწმე (ან მოტოს Wi-Fi ჩართე)")
+                    fail("Wi-Fi connection failed — check SSID/password (or bike Wi-Fi).")
                 }
             }
 

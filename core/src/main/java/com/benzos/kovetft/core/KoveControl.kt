@@ -1,4 +1,5 @@
 package com.benzos.kovetft.core
+
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 
