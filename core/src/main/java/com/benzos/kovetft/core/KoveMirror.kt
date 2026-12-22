@@ -1,4 +1,5 @@
 package com.benzos.kovetft.core
+
 import android.app.Activity
 import android.content.Context
 import android.graphics.PixelFormat
@@ -45,6 +46,16 @@ object KoveMirror {
         notifyUi()
     }
 
+    /** Center-crop the phone screen so it fills the TFT (removes letterbox bars). Landscape only. */
+    var fillScreen by mutableStateOf(false)
+        private set
+
+    fun setFill(enabled: Boolean) {
+        if (active) return
+        fillScreen = enabled
+        notifyUi()
+    }
+
     const val PORT_CONTROL = 17818
     const val PORT_VIDEO = 15456
     const val PORT_HEARTBEAT = 15457
@@ -73,6 +84,7 @@ object KoveMirror {
     var productForm by mutableStateOf<Int?>(null)
     var dashMac by mutableStateOf("")
     var versionSeen by mutableStateOf(false)
+    var fillActive by mutableStateOf(false)
     var onUpdate: (() -> Unit)? = null
 
     // servers / sockets
@@ -96,6 +108,7 @@ object KoveMirror {
     @Volatile private var csd: ByteArray? = null
     @Volatile private var needCsd = true
     private var encoderThread: Thread? = null
+    private var fillScaler: KoveFill? = null
 
     private fun log(tag: String, msg: String) = LogStore.add(tag, msg)
     private fun state(s: String) {
@@ -129,8 +142,9 @@ object KoveMirror {
         productForm = null
         dashMac = ""
         versionSeen = false
+        fillActive = false
         status = "starting local Wi-Fi + projection"
-        log("MIRROR", "SESSION START target=${W}x${H} ssid='${wifiSsid}' password=${if (password.isBlank()) "none" else "set"}")
+        log("MIRROR", "SESSION START target=${W}x${H} ssid='${wifiSsid}' password=${if (password.isBlank()) "none" else "set"} fill=${if (fillScreen) "on" else "off"}")
         KoveBle.sendMirrorFlags()
         notifyUi()
 
@@ -647,11 +661,35 @@ object KoveMirror {
                 c.start()
                 codec = c
                 inputSurface = surface
-                virtualDisplay = proj.createVirtualDisplay(
-                    "KoveTFT", W, H, DPI,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    surface, null, main,
-                )
+                var usedFill = false
+                if (fillScreen && appCtx != null) {
+                    val scaler = KoveFill(
+                        ctx = appCtx!!,
+                        projection = proj,
+                        outSurface = surface,
+                        outW = W,
+                        outH = H,
+                        log = { msg -> log("MIRROR", msg) },
+                    )
+                    if (scaler.start()) {
+                        fillScaler = scaler
+                        fillActive = true
+                        usedFill = true
+                        log("MIRROR", "FULLSCREEN fill active: phone ${W}x${H} crop → no letterbox")
+                    } else {
+                        scaler.release()
+                        log("MIRROR", "FULLSCREEN fallback: direct projection (rotate phone landscape for FILL)")
+                    }
+                } else if (fillScreen) {
+                    log("MIRROR", "FULLSCREEN fallback: app context missing")
+                }
+                if (!usedFill) {
+                    virtualDisplay = proj.createVirtualDisplay(
+                        "KoveTFT", W, H, DPI,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        surface, null, main,
+                    )
+                }
                 log("MIRROR", "VirtualDisplay + H.264 encoder started ${W}x${H}@30fps bitrate=${W * H * 3}")
                 state("encoding ${W}x${H} · waiting TFT on 17818/15456/15457")
                 encoderThread = Thread({ drainEncoder(c) }, "KoveTFT-Encoder").also {
@@ -736,6 +774,9 @@ object KoveMirror {
     }
 
     private fun stopEncoder() {
+        try { fillScaler?.release() } catch (_: Exception) { }
+        fillScaler = null
+        fillActive = false
         try { virtualDisplay?.release() } catch (_: Exception) { }
         virtualDisplay = null
         try { codec?.stop() } catch (_: Exception) { }

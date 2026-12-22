@@ -45,6 +45,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -74,6 +77,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         KoveBle.init(applicationContext)
+        KoveMirror.setFill(getSharedPreferences("kove_tft", Context.MODE_PRIVATE).getBoolean("fill_screen", false))
         KoveRemote.configure(BuildConfig.KOVE_INGEST_URL, BuildConfig.KOVE_INGEST_KEY, BuildConfig.VERSION_NAME)
         KoveRemote.start(applicationContext)
         setContent {
@@ -118,6 +122,19 @@ private fun KoveTftApp() {
     LaunchedEffect(KoveBle.deviceName) {
         if (ssid.isBlank() && KoveBle.deviceName.startsWith("CQKY", ignoreCase = true)) {
             ssid = KoveBle.deviceName
+        }
+    }
+
+    val activity = ctx as? Activity
+    LaunchedEffect(KoveMirror.active, KoveMirror.fillScreen) {
+        if (activity != null) {
+            val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+            if (KoveMirror.active && KoveMirror.fillScreen) {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
@@ -254,6 +271,12 @@ private fun KoveTftApp() {
                                 if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showQr = true
                                 else cameraPermLauncher.launch(Manifest.permission.CAMERA)
                             },
+                            onFill = {
+                                val n = !KoveMirror.fillScreen
+                                KoveMirror.setFill(n)
+                                prefs.edit().putBoolean("fill_screen", n).apply()
+                                LogStore.add("MIRROR", if (n) "FILL on — center-crop fullscreen (phone must be landscape)" else "FILL off — direct projection")
+                            },
                         )
                         Spacer(Modifier.height(8.dp))
                     }
@@ -287,6 +310,12 @@ private fun KoveTftApp() {
                             onQr = {
                                 if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showQr = true
                                 else cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                            },
+                            onFill = {
+                                val n = !KoveMirror.fillScreen
+                                KoveMirror.setFill(n)
+                                prefs.edit().putBoolean("fill_screen", n).apply()
+                                LogStore.add("MIRROR", if (n) "FILL on — center-crop fullscreen (phone must be landscape)" else "FILL off — direct projection")
                             },
                         )
                         Spacer(Modifier.height(8.dp))
@@ -640,6 +669,7 @@ private fun MirrorPanel(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onQr: () -> Unit,
+    onFill: () -> Unit,
 ) {
     val c = KoveBle.connected
     val active = KoveMirror.active
@@ -655,8 +685,8 @@ private fun MirrorPanel(
         Spacer(Modifier.height(4.dp))
         Text(
             Lang.t(
-                "ლოკალური Wi-Fi (ინტერნეტს არ გამოგირთავს). შეაერთე BLE → Wi-Fi მონაცემები → START MIRROR → მოტოზე ხანგრძლივად UP (full-screen navigation).",
-                "Local-only Wi-Fi (keeps mobile internet). Connect BLE → Wi-Fi details → START MIRROR → long-press UP on the dash for full-screen navigation.",
+                "ლოკალური Wi-Fi (ინტერნეტს არ გამორთავს). BLE → Wi-Fi → START MIRROR → მოტოზე UP ~2 წმ. FILL = ტელეფონი ჰორიზონტალურად, შავი ზოლების გარეშე (ცენტრით).",
+                "Local-only Wi-Fi (keeps mobile internet). BLE → Wi-Fi → START MIRROR → long-press UP on the dash. FILL = phone landscape, no letterbox bars (center crop).",
             ),
             color = K.muted, fontSize = 9.sp, lineHeight = 12.sp,
         )
@@ -705,6 +735,18 @@ private fun MirrorPanel(
                 }
             }
         }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MiniButton("FILL", active = KoveMirror.fillScreen, enabled = !active, onClick = onFill)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                Lang.t(
+                    if (KoveMirror.fillActive) "ცენტრიდან crop აქტიურია" else "ჰორიზონტალურად — მთელი ეკრანი შავი ზოლების გარეშე",
+                    if (KoveMirror.fillActive) "center-crop active" else "landscape — fill screen, no bars",
+                ),
+                color = if (KoveMirror.fillScreen) K.accent else K.dim, fontSize = 9.sp,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (active) {
@@ -718,6 +760,7 @@ private fun MirrorPanel(
                 MirrorBadge("CTRL", KoveMirror.controlConnected)
                 MirrorBadge("VIDEO", KoveMirror.videoConnected)
                 MirrorBadge("HB", KoveMirror.heartbeatConnected)
+                if (KoveMirror.fillScreen) MirrorBadge("FILL", KoveMirror.fillActive)
             }
         }
         Spacer(Modifier.height(5.dp))

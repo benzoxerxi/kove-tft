@@ -165,6 +165,8 @@ object KoveRemote {
         m.put("tucs", KoveMirror.tucsValue ?: JSONObject.NULL)
         m.put("productForm", KoveMirror.productForm ?: JSONObject.NULL)
         m.put("dashMac", KoveMirror.dashMac)
+        m.put("fillScreen", KoveMirror.fillScreen)
+        m.put("fillActive", KoveMirror.fillActive)
         o.put("mirror", m)
 
         val arr = JSONArray()

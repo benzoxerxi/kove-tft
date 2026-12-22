@@ -132,6 +132,12 @@ derived from the dash profile (tested: 800×480; other presets: 1024×600, 1280�
 800×640). `KoveMirror` uses Baseline profile, CBR and 1-second I-frames to keep decoder
 latency low, and sends SPS/PPS before frames after each (re)connect.
 
+**Aspect-ratio fill:** `MediaProjection` letterboxes when the phone aspect differs from the
+TFT. With `KoveMirror.setFill(true)` (phone landscape), the source VirtualDisplay is sized
+to the phone's aspect ratio, sampled through an OGLES external texture and drawn with a
+centered crop onto the 800×480 encoder surface (`KoveFill`). Portrait or GL init failure
+falls back to the direct letterboxed projection.
+
 ### Projection trigger
 
 **Long-press `UP` on the dashboard for ~2 seconds** after the phone is streaming/listening.

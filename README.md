@@ -44,6 +44,12 @@ cd kove-tft
 4. Tap **START MIRROR**, allow screen capture, then **long-press `UP` on the dash for ~2 seconds**.
 5. Mirroring connects on TCP `17818` (control), `15456` (video), `15457` (heartbeat).
 
+**Fullscreen FILL mode:** tap **FILL** before starting (phone must be landscape).
+The phone screen is captured at its own aspect ratio and center-cropped with GLES to fill
+`800×480`, so there are no letterbox bars on the TFT. In portrait the app logs a message
+and falls back to the normal direct projection. FILL also hides the phone's system bars
+while mirroring.
+
 Tested mirror sizes: `800×480` (default), `1024×600`, `1280×640`, `800×640`.
 If the bike's Wi-Fi network fails to join, check that Wi-Fi is enabled on the phone and that the dashboard is on its Wi-Fi/QR screen.
 
@@ -151,7 +157,7 @@ See `KoveTftService.kt` in the demo app for a complete implementation.
 | `KoveBle` | scan/connect, GATT notifications, JSON commands, polling, telemetry state |
 | `KoveProtocol` | parses Kove JSON frames and decodes odometer/trip/firmware/TUC |
 | `KoveWifi` | `WifiNetworkSpecifier` local-only link to `CQKY_…` (cellular default stays intact) |
-| `KoveMirror` | TCP servers `17818/15456/15457`, OEM control handshake, H.264 encoder |
+| `KoveMirror` | TCP servers `17818/15456/15457`, OEM control handshake, H.264 encoder, optional `setFill(true)` GLES center-crop |
 | `KoveQr` | SoftAP QR parser |
 | `LogStore` | in-memory console + JSONL file logs |
 | `KoveRemote` | optional HTTP telemetry/log sink (off unless configured) |
