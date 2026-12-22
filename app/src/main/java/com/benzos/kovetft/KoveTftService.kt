@@ -26,20 +26,28 @@ class KoveTftService : Service() {
 
     private var lastNotifyAt = 0L
     private var mirrorWake: PowerManager.WakeLock? = null
+    private var mirrorWakeMode = 0
 
     private fun syncWakeLock() {
         if (KoveMirror.active) {
+            val want = if (KoveMirror.navMode) PowerManager.PARTIAL_WAKE_LOCK else PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+            if (mirrorWake != null && mirrorWakeMode != want) {
+                try { mirrorWake?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
+                mirrorWake = null
+            }
             if (mirrorWake == null) {
                 val pm = getSystemService(PowerManager::class.java)
                 @Suppress("DEPRECATION")
-                mirrorWake = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "KoveTFT:mirror").apply {
+                mirrorWake = pm.newWakeLock(want, if (KoveMirror.navMode) "KoveTFT:nav" else "KoveTFT:mirror").apply {
                     setReferenceCounted(false)
                     acquire(4 * 60 * 60 * 1000L)
                 }
+                mirrorWakeMode = want
             }
         } else {
             try { mirrorWake?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
             mirrorWake = null
+            mirrorWakeMode = 0
         }
     }
 
@@ -88,6 +96,21 @@ class KoveTftService : Service() {
                     }
                 }
             }
+            ACTION_START_NAV -> {
+                startForegroundCompat(buildNotification(), media = false)
+                val lat = intent.getDoubleExtra(EXTRA_LAT, 0.0)
+                val lon = intent.getDoubleExtra(EXTRA_LON, 0.0)
+                if (lat == 0.0 && lon == 0.0) {
+                    LogStore.add("ERR", "TFT nav: destination missing")
+                } else {
+                    KoveMirror.startNav(
+                        this,
+                        intent.getStringExtra(EXTRA_SSID) ?: "",
+                        intent.getStringExtra(EXTRA_PASS) ?: "",
+                        lat, lon,
+                    )
+                }
+            }
             ACTION_STOP_MIRROR -> {
                 KoveMirror.stop()
                 startForegroundCompat(buildNotification(), media = false)
@@ -133,7 +156,7 @@ class KoveTftService : Service() {
         val title: String
         val text: String
         if (KoveMirror.active) {
-            title = "Kove TFT · MIRROR"
+            title = if (KoveMirror.navMode) "Kove TFT · NAV" else "Kove TFT · MIRROR"
             val c = if (KoveMirror.controlConnected) "C✓" else "C·"
             val v = if (KoveMirror.videoConnected) "V✓" else "V·"
             val h = if (KoveMirror.heartbeatConnected) "H✓" else "H·"
@@ -191,11 +214,14 @@ class KoveTftService : Service() {
         const val CHANNEL = "kove_tft_live"
         const val NOTIF_ID = 1001
         const val ACTION_START_MIRROR = "com.benzos.kovetft.START_MIRROR"
+        const val ACTION_START_NAV = "com.benzos.kovetft.START_NAV"
         const val ACTION_STOP_MIRROR = "com.benzos.kovetft.STOP_MIRROR"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_SSID = "ssid"
         const val EXTRA_PASS = "pass"
+        const val EXTRA_LAT = "dest_lat"
+        const val EXTRA_LON = "dest_lon"
 
         fun start(ctx: Context) {
             val i = Intent(ctx, KoveTftService::class.java)
@@ -211,6 +237,17 @@ class KoveTftService : Service() {
                 action = ACTION_START_MIRROR
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, data)
+                putExtra(EXTRA_SSID, ssid)
+                putExtra(EXTRA_PASS, password)
+            }
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+        }
+
+        fun startNav(ctx: Context, lat: Double, lon: Double, ssid: String, password: String) {
+            val i = Intent(ctx, KoveTftService::class.java).apply {
+                action = ACTION_START_NAV
+                putExtra(EXTRA_LAT, lat)
+                putExtra(EXTRA_LON, lon)
                 putExtra(EXTRA_SSID, ssid)
                 putExtra(EXTRA_PASS, password)
             }

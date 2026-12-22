@@ -280,6 +280,14 @@ private fun KoveTftApp() {
                 onStartMirror = { startMirror() },
                 onStopMirror = { KoveTftService.stopMirror(ctx) },
             )
+            "nav" -> NavScreen(
+                ssid = ssid,
+                pass = pass,
+                onStartNav = { lat, lon ->
+                    LogStore.add("MIRROR", "TFT NAV requested dest=$lat,$lon")
+                    KoveTftService.startNav(ctx, lat, lon, ssid.trim(), pass)
+                },
+            )
             "mirror" -> MirrorScreen(
                 ssid = ssid, pass = pass,
                 onSsid = { ssid = it }, onPass = { pass = it },
@@ -336,10 +344,11 @@ private fun KoveTftApp() {
 
 private val Sans = FontFamily.SansSerif
 private val Mono = FontFamily.Monospace
-private val TabOrder = listOf("ride", "mirror", "console", "info")
+private val TabOrder = listOf("ride", "nav", "mirror", "console", "info")
 
 private fun tabLabel(tab: String): String = when (tab) {
     "ride" -> Lang.t("მგზავრობა", "Ride")
+    "nav" -> Lang.t("ნავი", "Nav")
     "mirror" -> Lang.t("მირორი", "Mirror")
     "console" -> Lang.t("კონსოლი", "Console")
     else -> Lang.t("ინფო", "Info")
@@ -1226,5 +1235,170 @@ private fun LogRow(e: LogEntry) {
             e.text, color = if (e.dir == "ERR") K.red else K.text,
             fontSize = 11.sp, fontFamily = Mono, lineHeight = 16.sp, modifier = Modifier.weight(1f),
         )
+    }
+}
+
+@Composable
+private fun NavScreen(
+    ssid: String,
+    pass: String,
+    onStartNav: (Double, Double) -> Unit,
+) {
+    val ctx = LocalContext.current
+    var query by rememberSaveable { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<Triple<String, Double, Double>>>(emptyList()) }
+    var selected by remember { mutableStateOf<Triple<String, Double, Double>?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val active = KoveMirror.active && KoveMirror.navMode
+    val c = KoveBle.connected
+    val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    fun search() {
+        val q = query.trim()
+        if (q.isBlank()) return
+        error = ""
+        val coord = Regex("^-?\\d+(?:\\.\\d+)?\\s*,\\s*-?\\d+(?:\\.\\d+)?$")
+        if (coord.matches(q)) {
+            val p = q.split(",")
+            val la = p[0].trim().toDoubleOrNull()
+            val lo = p[1].trim().toDoubleOrNull()
+            if (la != null && lo != null) {
+                selected = Triple("$la, $lo", la, lo)
+                results = emptyList()
+                return
+            }
+        }
+        searching = true
+        results = emptyList()
+        Thread {
+            try {
+                val enc = java.net.URLEncoder.encode(q, "UTF-8")
+                val url = java.net.URL("https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=en&q=$enc")
+                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 8000; readTimeout = 8000
+                    setRequestProperty("User-Agent", "KoveTFT/0.6")
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val arr = org.json.JSONArray(body)
+                val list = ArrayList<Triple<String, Double, Double>>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val name = o.optString("display_name", "")
+                    val la = o.optString("lat", "").toDoubleOrNull() ?: continue
+                    val lo = o.optString("lon", "").toDoubleOrNull() ?: continue
+                    if (name.isNotBlank()) list.add(Triple(name, la, lo))
+                }
+                main.post {
+                    results = list
+                    searching = false
+                    if (list.isEmpty()) error = Lang.t("ადგილი ვერ მოიძებნა", "No place found")
+                }
+            } catch (e: Exception) {
+                main.post {
+                    searching = false
+                    error = "${e.javaClass.simpleName}: ${e.message ?: "search failed"}"
+                }
+            }
+        }.start()
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        SectionHeader(Lang.t("TFT ნავიგაცია", "TFT Navigation"), trailing = "maps.benzos.uk")
+        Spacer(Modifier.height(8.dp))
+        Text(
+            Lang.t(
+                "ჩვენივე რუკა პირდაპირ TFT-ზე. ტელეფონი შეგიძლია ჩაკეტო — ეკრანი აღარ არის საჭირო. ტელეფონი სამაგრში დაადე/ჯიბეში ჩადე.",
+                "Our own map rendered directly on the TFT. You can lock the phone — the screen is no longer needed.",
+            ),
+            color = K.muted, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        KoveField(
+            Lang.t("დანიშნულება", "Destination"), query,
+            { query = it; selected = null },
+            Modifier.fillMaxWidth(),
+            placeholder = Lang.t("ადგილის სახელი ან lat,lon", "Place name or lat,lon"),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KoveButton(
+                if (searching) Lang.t("ვეძებ…", "Searching…") else Lang.t("ძებნა", "Search"),
+                Modifier.weight(1f), enabled = query.isNotBlank() && !searching, primary = false,
+            ) { search() }
+        }
+        if (error.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text("⚠ $error", color = K.red, fontSize = 12.sp)
+        }
+        if (results.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Surface(color = K.panel, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line)) {
+                Column(Modifier.padding(6.dp)) {
+                    results.forEach { r ->
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .clickable { selected = r; results = emptyList(); query = r.first }
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text(r.first, color = K.text, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(String.format(Locale.US, "%.5f, %.5f", r.second, r.third), color = K.muted, fontSize = 11.sp, fontFamily = Mono)
+                        }
+                    }
+                }
+            }
+        }
+        val sel = selected
+        if (sel != null) {
+            Spacer(Modifier.height(10.dp))
+            Surface(color = K.panel, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line)) {
+                Column(Modifier.padding(14.dp)) {
+                    Text(Lang.t("არჩეული დანიშნულება", "Selected destination"), color = K.muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(sel.first, color = K.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(String.format(Locale.US, "%.5f, %.5f", sel.second, sel.third), color = K.muted, fontSize = 11.sp, fontFamily = Mono)
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        if (active) {
+            KoveButton(Lang.t("TFT ნავიგაციის გაჩერება", "Stop TFT navigation"), Modifier.fillMaxWidth(), primary = false, danger = true) {
+                KoveTftService.stopMirror(ctx)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).background(K.accent, RoundedCornerShape(50)))
+                Spacer(Modifier.width(8.dp))
+                Text(KoveMirror.status, color = K.accent, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${KoveMirror.frames} f", color = K.green, fontSize = 11.sp, fontFamily = Mono)
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                Lang.t(
+                    "ტელეფონის ჩაკეტვა ახლა უსაფრთხოა. დაშბორდზე UP ღილაკი დაიჭირე ~2 წმ ტრანსმისიის დასაწყებად.",
+                    "Locking the phone is safe now. Hold UP on the dash for ~2 s to show the stream.",
+                ),
+                color = K.muted, fontSize = 12.sp, lineHeight = 17.sp,
+            )
+        } else {
+            KoveButton(
+                Lang.t("TFT ნავიგაციის დაწყება", "Start TFT navigation"),
+                Modifier.fillMaxWidth(),
+                enabled = sel != null && c && ssid.isNotBlank(),
+                primary = true,
+            ) {
+                sel?.let { onStartNav(it.second, it.third) }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (!c) Text(Lang.t("ჯერ BLE-ით დაუკავშირდი Kove-ს.", "Connect Kove over BLE first."), color = K.muted, fontSize = 12.sp)
+            if (ssid.isBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(Lang.t("Wi-Fi SSID ცარიელია — მირორის ჩანართში QR-ით შეავსე.", "Wi-Fi SSID is empty — fill it with QR in the Mirror tab."), color = K.muted, fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
     }
 }

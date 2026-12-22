@@ -56,6 +56,13 @@ object KoveMirror {
         notifyUi()
     }
 
+    /** True when the current session is TFT Navigation (own WebView map, no phone screen capture). */
+    var navMode by mutableStateOf(false)
+        private set
+    private var navLat = 0.0
+    private var navLon = 0.0
+    private var navPresentation: KoveNavPresentation? = null
+
     const val PORT_CONTROL = 17818
     const val PORT_VIDEO = 15456
     const val PORT_HEARTBEAT = 15457
@@ -122,6 +129,7 @@ object KoveMirror {
 
     fun start(ctx: Context, proj: MediaProjection, ssid: String, password: String) {
         stopInternal(releaseWifi = true)
+        navMode = false
         appCtx = ctx.applicationContext
         wifiSsid = ssid.trim()
         wifiPassword = password
@@ -189,6 +197,60 @@ object KoveMirror {
         )
     }
 
+    /** Start TFT Navigation: our own map rendered in a private virtual display (phone can lock). */
+    fun startNav(ctx: Context, ssid: String, password: String, lat: Double, lon: Double) {
+        stopInternal(releaseWifi = true)
+        navMode = true
+        appCtx = ctx.applicationContext
+        wifiSsid = ssid.trim()
+        wifiPassword = password
+        navLat = lat
+        navLon = lon
+        projection = null
+        running.set(true)
+        active = true
+        frames = 0
+        lastError = ""
+        handshakeDone = false
+        executor = Executors.newCachedThreadPool()
+        controlConnected = false
+        videoConnected = false
+        heartbeatConnected = false
+        wifiConnected = false
+        firmwareVersion = ""
+        tucValue = ""
+        tucsValue = null
+        productForm = null
+        dashMac = ""
+        versionSeen = false
+        fillActive = false
+        status = "starting TFT nav"
+        log("MIRROR", "TFT NAV SESSION START target=${W}x${H} dest=$navLat,$navLon ssid='${wifiSsid}'")
+        KoveBle.sendMirrorFlags()
+        notifyUi()
+        KoveWifi.connectLocal(
+            ctx = ctx,
+            rawSsid = wifiSsid,
+            password = password,
+            onReady = { _network, ip ->
+                if (!running.get()) return@connectLocal
+                wifiConnected = true
+                log("MIRROR", "Wi-Fi ready ip=$ip → starting TFT nav servers")
+                state("Wi-Fi ready ($ip) · TFT NAV")
+                startServers(ip)
+                startEncoder()
+            },
+            onLost = {
+                wifiConnected = false
+                log("MIRROR", "Wi-Fi lost during TFT nav")
+                closeClientSockets()
+                state("Wi-Fi lost · waiting/reconnect or stop")
+                notifyUi()
+            },
+            onError = { msg -> handleWifiFailure(msg) },
+        )
+    }
+
     private fun handleWifiFailure(msg: String) {
         if (!running.get() && !active) return
         lastError = msg
@@ -216,6 +278,7 @@ object KoveMirror {
         projectionCallback = null
         try { projection?.stop() } catch (_: Exception) { }
         projection = null
+        navMode = false
         try { executor.shutdownNow() } catch (_: Exception) { }
         wifiConnected = false
         controlConnected = false
@@ -642,7 +705,8 @@ object KoveMirror {
 
     private fun startEncoder() {
         if (codec != null) return
-        val proj = projection ?: run { log("ERR", "startEncoder: projection null"); return }
+        val proj = projection
+        if (!navMode && proj == null) { log("ERR", "startEncoder: projection null"); return }
         main.post {
             try {
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, W, H).apply {
@@ -661,34 +725,51 @@ object KoveMirror {
                 c.start()
                 codec = c
                 inputSurface = surface
-                var usedFill = false
-                if (fillScreen && appCtx != null) {
-                    val scaler = KoveFill(
-                        ctx = appCtx!!,
-                        projection = proj,
-                        outSurface = surface,
-                        outW = W,
-                        outH = H,
-                        log = { msg -> log("MIRROR", msg) },
-                    )
-                    if (scaler.start()) {
-                        fillScaler = scaler
-                        fillActive = true
-                        usedFill = true
-                        log("MIRROR", "FULLSCREEN fill active: phone ${W}x${H} crop → no letterbox")
+                if (navMode) {
+                    val cctx = appCtx
+                    if (cctx == null) {
+                        log("ERR", "NAV: app context missing")
+                        lastError = "nav context missing"
                     } else {
-                        scaler.release()
-                        log("MIRROR", "FULLSCREEN fallback: direct projection (rotate phone landscape for FILL)")
+                        val np = KoveNavPresentation(cctx, surface, W, H, navLat, navLon) { msg -> log("NAV", msg) }
+                        if (np.start()) {
+                            navPresentation = np
+                            log("MIRROR", "TFT NAV virtual display + WebView started ${W}x${H} → maps.benzos.uk")
+                        } else {
+                            lastError = "nav presentation failed"
+                            log("ERR", "NAV: presentation start failed")
+                        }
                     }
-                } else if (fillScreen) {
-                    log("MIRROR", "FULLSCREEN fallback: app context missing")
-                }
-                if (!usedFill) {
-                    virtualDisplay = proj.createVirtualDisplay(
-                        "KoveTFT", W, H, DPI,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                        surface, null, main,
-                    )
+                } else {
+                    var usedFill = false
+                    if (fillScreen && appCtx != null) {
+                        val scaler = KoveFill(
+                            ctx = appCtx!!,
+                            projection = proj!!,
+                            outSurface = surface,
+                            outW = W,
+                            outH = H,
+                            log = { msg -> log("MIRROR", msg) },
+                        )
+                        if (scaler.start()) {
+                            fillScaler = scaler
+                            fillActive = true
+                            usedFill = true
+                            log("MIRROR", "FULLSCREEN fill active: phone ${W}x${H} crop → no letterbox")
+                        } else {
+                            scaler.release()
+                            log("MIRROR", "FULLSCREEN fallback: direct projection (rotate phone landscape for FILL)")
+                        }
+                    } else if (fillScreen) {
+                        log("MIRROR", "FULLSCREEN fallback: app context missing")
+                    }
+                    if (!usedFill) {
+                        virtualDisplay = proj!!.createVirtualDisplay(
+                            "KoveTFT", W, H, DPI,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                            surface, null, main,
+                        )
+                    }
                 }
                 log("MIRROR", "VirtualDisplay + H.264 encoder started ${W}x${H}@30fps bitrate=${W * H * 3}")
                 state("encoding ${W}x${H} · waiting TFT on 17818/15456/15457")
@@ -774,6 +855,8 @@ object KoveMirror {
     }
 
     private fun stopEncoder() {
+        try { navPresentation?.stop() } catch (_: Exception) { }
+        navPresentation = null
         try { fillScaler?.release() } catch (_: Exception) { }
         fillScaler = null
         fillActive = false

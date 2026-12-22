@@ -4,6 +4,8 @@ Open-source Android toolkit for working with the **Kove 525X TFT** cluster:
 
 - **BLE live telemetry** — speed, odometer, trip, fuel/range, tyre pressure, firmware, TUC state
 - **Diagnostic console** — live logs, custom JSON commands, optional remote log sink
+- **TFT Navigation mode** — our own map (maps.benzos.uk) rendered on a private 800×480
+  virtual display and encoded to the dash; the phone screen can be locked or off
 - **TFT screen mirroring** — phone screen over the bike's local-only Wi-Fi AP (H.264, 800×480@30fps)
 - **QR pairing** — reads the dashboard's SoftAP QR and fills SSID + password
 
