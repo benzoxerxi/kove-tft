@@ -39,7 +39,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,19 +55,24 @@ import java.util.Date
 import java.util.Locale
 
 private object K {
-    val bg = Color(0xFF0B0D10)
-    val panel = Color(0xFF12161C)
-    val panel2 = Color(0xFF171C24)
-    val line = Color(0xFF252D38)
-    val text = Color(0xFFF1F5F9)
-    val muted = Color(0xFF8A97A8)
-    val dim = Color(0xFF5E6B7B)
-    val accent = Color(0xFFFFB300)
-    val red = Color(0xFFE8503A)
-    val green = Color(0xFF3DDC97)
-    val blue = Color(0xFF58A6FF)
-    val purple = Color(0xFFB48CFF)
-    val logBg = Color(0xFF07090B)
+    /** false = night binnacle (default), true = daylight/parchment for direct sun. */
+    var day by mutableStateOf(false)
+
+    val bg: Color get() = if (day) Color(0xFFF3EFE4) else Color(0xFF0A0B0C)
+    val panel: Color get() = if (day) Color(0xFFFFFCF4) else Color(0xFF131518)
+    val panel2: Color get() = if (day) Color(0xFFEAE4D6) else Color(0xFF1B1E22)
+    val line: Color get() = if (day) Color(0xFFD5CCBA) else Color(0xFF2A2E34)
+    val text: Color get() = if (day) Color(0xFF171512) else Color(0xFFF4F0E6)
+    val muted: Color get() = if (day) Color(0xFF5A554B) else Color(0xFFA9A69D)
+    val dim: Color get() = if (day) Color(0xFF6F685D) else Color(0xFF85837C)
+    val accent: Color get() = if (day) Color(0xFFA85500) else Color(0xFFF2A23A)
+    val onAccent: Color get() = if (day) Color(0xFFFFFFFF) else Color(0xFF1A1206)
+    val accentTint: Color get() = accent.copy(alpha = if (day) 0.12f else 0.16f)
+    val red: Color get() = if (day) Color(0xFFA3221B) else Color(0xFFFF6B5E)
+    val green: Color get() = if (day) Color(0xFF176B45) else Color(0xFF66D49A)
+    val blue: Color get() = if (day) Color(0xFF1F5B8F) else Color(0xFF7FB8E8)
+    val purple: Color get() = if (day) Color(0xFF5A3E92) else Color(0xFFC2A6FF)
+    val logBg: Color get() = if (day) Color(0xFFF9F5EA) else Color(0xFF070809)
 }
 
 object Lang {
@@ -76,13 +83,22 @@ object Lang {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("kove_tft", Context.MODE_PRIVATE)
+        K.day = prefs.getBoolean("day_mode", false)
+        Lang.ka = prefs.getBoolean("lang_ka", true)
         KoveBle.init(applicationContext)
-        KoveMirror.setFill(getSharedPreferences("kove_tft", Context.MODE_PRIVATE).getBoolean("fill_screen", false))
+        KoveMirror.setFill(prefs.getBoolean("fill_screen", false))
         KoveRemote.configure(BuildConfig.KOVE_INGEST_URL, BuildConfig.KOVE_INGEST_KEY, BuildConfig.VERSION_NAME)
         KoveRemote.start(applicationContext)
         setContent {
             MaterialTheme(
-                colorScheme = darkColorScheme(
+                colorScheme = if (K.day) lightColorScheme(
+                    primary = K.accent,
+                    background = K.bg,
+                    surface = K.panel,
+                    onSurface = K.text,
+                    onBackground = K.text,
+                ) else darkColorScheme(
                     primary = K.accent,
                     background = K.bg,
                     surface = K.panel,
@@ -234,141 +250,360 @@ private fun KoveTftApp() {
         captureLauncher.launch(mpm.createScreenCaptureIntent())
     }
 
-    Column(Modifier.fillMaxSize().background(K.bg)) {
-        TopBar(
-            keepOn = keepOn,
-            onToggleKeepOn = { keepOn = !keepOn },
-        )
-        BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
-            val wide = maxWidth >= 700.dp
-            if (wide) {
-                Row(Modifier.fillMaxSize()) {
-                    Column(
-                        Modifier.width(370.dp).fillMaxHeight()
-                            .verticalScroll(rememberScrollState())
-                            .padding(end = 8.dp, bottom = 8.dp)
-                    ) {
-                        Spacer(Modifier.height(8.dp))
-                        ConnectionPanel(
-                            onScan = { startScan() },
-                            onStopScan = { KoveBle.stopScan() },
-                            onConnect = { connectTo(it) },
-                            onConnectLast = { askThen { if (KoveBle.connectLast()) KoveTftService.start(ctx) } },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        TelemetryPanel()
-                        Spacer(Modifier.height(8.dp))
-                        InfoPanel()
-                        Spacer(Modifier.height(8.dp))
-                        ActionsPanel()
-                        Spacer(Modifier.height(8.dp))
-                        MirrorPanel(
-                            ssid = ssid, pass = pass,
-                            onSsid = { ssid = it }, onPass = { pass = it },
-                            onStart = { startMirror() },
-                            onStop = { KoveTftService.stopMirror(ctx) },
-                            onQr = {
-                                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showQr = true
-                                else cameraPermLauncher.launch(Manifest.permission.CAMERA)
-                            },
-                            onFill = {
-                                val n = !KoveMirror.fillScreen
-                                KoveMirror.setFill(n)
-                                prefs.edit().putBoolean("fill_screen", n).apply()
-                                LogStore.add("MIRROR", if (n) "FILL on — center-crop fullscreen (phone must be landscape)" else "FILL off — direct projection")
-                            },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    LogPanel(Modifier.weight(1f).fillMaxHeight().padding(top = 8.dp, bottom = 8.dp))
+    var tab by rememberSaveable { mutableStateOf("ride") }
+
+    val content: @Composable () -> Unit = {
+        when (tab) {
+            "ride" -> RideScreen(
+                onScan = { startScan() },
+                onStopScan = { KoveBle.stopScan() },
+                onConnect = { connectTo(it) },
+                onConnectLast = { askThen { if (KoveBle.connectLast()) KoveTftService.start(ctx) } },
+                onOpenMirror = { tab = "mirror" },
+                onStartMirror = { startMirror() },
+                onStopMirror = { KoveTftService.stopMirror(ctx) },
+            )
+            "mirror" -> MirrorScreen(
+                ssid = ssid, pass = pass,
+                onSsid = { ssid = it }, onPass = { pass = it },
+                onStart = { startMirror() },
+                onStop = { KoveTftService.stopMirror(ctx) },
+                onQr = {
+                    if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showQr = true
+                    else cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                },
+                onFill = {
+                    val n = !KoveMirror.fillScreen
+                    KoveMirror.setFill(n)
+                    prefs.edit().putBoolean("fill_screen", n).apply()
+                    LogStore.add("MIRROR", if (n) "FILL on — center-crop fullscreen (phone must be landscape)" else "FILL off — direct projection")
+                },
+            )
+            "console" -> ConsoleScreen()
+            else -> InfoScreen()
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(K.bg)) {
+        val wide = maxWidth >= 700.dp
+        if (wide) {
+            Row(Modifier.fillMaxSize()) {
+                NavRail(current = tab, onSelect = { tab = it })
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    TopBar(
+                        keepOn = keepOn,
+                        onToggleKeepOn = { keepOn = !keepOn },
+                        onToggleDay = { K.day = !K.day; prefs.edit().putBoolean("day_mode", K.day).apply() },
+                        onToggleLang = { Lang.ka = !Lang.ka; prefs.edit().putBoolean("lang_ka", Lang.ka).apply() },
+                        onMirrorClick = { tab = "mirror" },
+                    )
+                    Box(Modifier.weight(1f).fillMaxWidth()) { content() }
                 }
-            } else {
-                Column(Modifier.fillMaxSize()) {
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(max = 430.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        Spacer(Modifier.height(8.dp))
-                        ConnectionPanel(
-                            onScan = { startScan() },
-                            onStopScan = { KoveBle.stopScan() },
-                            onConnect = { connectTo(it) },
-                            onConnectLast = { askThen { if (KoveBle.connectLast()) KoveTftService.start(ctx) } },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        TelemetryPanel()
-                        Spacer(Modifier.height(8.dp))
-                        InfoPanel()
-                        Spacer(Modifier.height(8.dp))
-                        ActionsPanel()
-                        Spacer(Modifier.height(8.dp))
-                        MirrorPanel(
-                            ssid = ssid, pass = pass,
-                            onSsid = { ssid = it }, onPass = { pass = it },
-                            onStart = { startMirror() },
-                            onStop = { KoveTftService.stopMirror(ctx) },
-                            onQr = {
-                                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showQr = true
-                                else cameraPermLauncher.launch(Manifest.permission.CAMERA)
-                            },
-                            onFill = {
-                                val n = !KoveMirror.fillScreen
-                                KoveMirror.setFill(n)
-                                prefs.edit().putBoolean("fill_screen", n).apply()
-                                LogStore.add("MIRROR", if (n) "FILL on — center-crop fullscreen (phone must be landscape)" else "FILL off — direct projection")
-                            },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    LogPanel(Modifier.weight(1f).fillMaxWidth().padding(bottom = 8.dp))
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                TopBar(
+                    keepOn = keepOn,
+                    onToggleKeepOn = { keepOn = !keepOn },
+                    onToggleDay = { K.day = !K.day; prefs.edit().putBoolean("day_mode", K.day).apply() },
+                    onToggleLang = { Lang.ka = !Lang.ka; prefs.edit().putBoolean("lang_ka", Lang.ka).apply() },
+                    onMirrorClick = { tab = "mirror" },
+                )
+                Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+                BottomNav(current = tab, onSelect = { tab = it })
+            }
+        }
+    }
+}
+
+
+private val Sans = FontFamily.SansSerif
+private val Mono = FontFamily.Monospace
+private val TabOrder = listOf("ride", "mirror", "console", "info")
+
+private fun tabLabel(tab: String): String = when (tab) {
+    "ride" -> Lang.t("მგზავრობა", "Ride")
+    "mirror" -> Lang.t("მირორი", "Mirror")
+    "console" -> Lang.t("კონსოლი", "Console")
+    else -> Lang.t("ინფო", "Info")
+}
+
+@Composable
+private fun DividerLine(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(1.dp).background(K.line))
+}
+
+@Composable
+private fun TopChip(text: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.height(44.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (active) K.accentTint else Color.Transparent)
+            .border(1.dp, if (active) K.accent.copy(alpha = 0.65f) else K.line, RoundedCornerShape(10.dp))
+            .clickable { onClick() }.padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = if (active) K.accent else K.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun LangPill(text: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.height(44.dp).clip(RoundedCornerShape(9.dp))
+            .background(if (active) K.accent else Color.Transparent)
+            .clickable { onClick() }.padding(horizontal = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = if (active) K.onAccent else K.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun TopBar(
+    keepOn: Boolean,
+    onToggleKeepOn: () -> Unit,
+    onToggleDay: () -> Unit,
+    onToggleLang: () -> Unit,
+    onMirrorClick: () -> Unit,
+) {
+    val connected = KoveBle.connected
+    val busy = KoveBle.connecting || KoveBle.scanning
+    val dot = when { connected -> K.green; busy -> K.accent; else -> K.dim }
+    Column(Modifier.fillMaxWidth().background(K.panel)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("KOVE TFT", color = K.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp)
+                Text(
+                    Lang.t("525X · დიაგნოსტიკა და მირორინგი", "525X · diagnostics & mirroring"),
+                    color = K.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TopChip(if (keepOn) Lang.t("ეკრანი ჩართ.", "SCREEN ON") else Lang.t("ეკრანი", "SCREEN"), active = keepOn, onClick = onToggleKeepOn)
+            Spacer(Modifier.width(4.dp))
+            TopChip(if (K.day) Lang.t("ღამე", "NIGHT") else Lang.t("დღე", "DAY"), active = K.day, onClick = onToggleDay)
+            Spacer(Modifier.width(4.dp))
+            Row(
+                Modifier.clip(RoundedCornerShape(10.dp)).background(K.panel2)
+                    .border(1.dp, K.line, RoundedCornerShape(10.dp)).padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LangPill("ქა", Lang.ka) { if (!Lang.ka) onToggleLang() }
+                LangPill("EN", !Lang.ka) { if (Lang.ka) onToggleLang() }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(8.dp).background(dot, RoundedCornerShape(50)))
+            Spacer(Modifier.width(8.dp))
+            val status = when {
+                connected -> "${KoveBle.deviceName.ifBlank { "Kove TFT" }} · ${KoveBle.speed} km/h"
+                busy -> KoveBle.status
+                else -> Lang.t("მზადაა", "Ready")
+            }
+            Text(
+                status + if (KoveRemote.lastOkAt > 0 && System.currentTimeMillis() - KoveRemote.lastOkAt < 8000) " · SYNC" else "",
+                color = K.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (KoveMirror.active || KoveMirror.lastError.isNotBlank()) {
+                val ok = KoveMirror.active && KoveMirror.lastError.isBlank()
+                Box(
+                    Modifier.clip(RoundedCornerShape(8.dp))
+                        .background(if (ok) K.accentTint else K.red.copy(alpha = 0.14f))
+                        .clickable { onMirrorClick() }.padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        if (ok) Lang.t("მირორი · ${KoveMirror.frames}", "Mirror · ${KoveMirror.frames}")
+                        else Lang.t("მირორის შეცდომა", "Mirror error"),
+                        color = if (ok) K.accent else K.red, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    )
+                }
+            }
+        }
+        DividerLine()
+    }
+}
+
+@Composable
+private fun BottomNav(current: String, onSelect: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth().background(K.panel)) {
+        DividerLine()
+        Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
+            TabOrder.forEach { tab ->
+                val sel = tab == current
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clickable { onSelect(tab) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(Modifier.width(22.dp).height(2.dp).background(if (sel) K.accent else Color.Transparent, RoundedCornerShape(2.dp)))
+                    Spacer(Modifier.height(9.dp))
+                    Text(
+                        tabLabel(tab), color = if (sel) K.text else K.muted,
+                        fontSize = 12.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1,
+                    )
                 }
             }
         }
     }
-    if (showQr) {
-        QrScannerDialog(
-            onResult = { text ->
-                showQr = false
-                val parsed = KoveQr.parse(text)
-                if (parsed != null) {
-                    ssid = parsed.first
-                    pass = parsed.second
-                    prefs.edit().putString("wifi_ssid", ssid).putString("wifi_pass", pass).apply()
-                    LogStore.add("WIFI", "QR parsed: ssid=${parsed.first} password=${if (parsed.second.isBlank()) "none" else "set"}")
-                } else {
-                    LogStore.add("ERR", "QR is not a Kove Wi-Fi code")
+}
+
+@Composable
+private fun NavRail(current: String, onSelect: (String) -> Unit) {
+    Row(Modifier.height(IntrinsicSize.Max)) {
+        Column(
+            Modifier.width(104.dp).fillMaxHeight().background(K.panel).padding(top = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                Lang.t("მენიუ", "MENU"), color = K.dim, fontSize = 10.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+            TabOrder.forEach { tab ->
+                val sel = tab == current
+                Row(
+                    Modifier.fillMaxWidth().height(60.dp).clickable { onSelect(tab) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.width(3.dp).height(30.dp).background(if (sel) K.accent else Color.Transparent, RoundedCornerShape(2.dp)))
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        tabLabel(tab), color = if (sel) K.text else K.muted,
+                        fontSize = 13.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1,
+                    )
                 }
-            },
-            onDismiss = { showQr = false },
+            }
+        }
+        Box(Modifier.width(1.dp).fillMaxHeight().background(K.line))
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, trailing: String? = null) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = K.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (trailing != null) Text(trailing, color = K.muted, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun KoveButton(
+    text: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    primary: Boolean = true,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val bg = when {
+        !enabled -> K.panel2
+        danger -> K.red.copy(alpha = 0.14f)
+        primary -> K.accent
+        else -> K.panel2
+    }
+    val fg = when {
+        !enabled -> K.dim
+        danger -> K.red
+        primary -> K.onAccent
+        else -> K.text
+    }
+    val bc = when {
+        danger -> K.red.copy(alpha = 0.55f)
+        primary -> Color.Transparent
+        else -> K.line
+    }
+    Box(
+        modifier.heightIn(min = 52.dp).clip(RoundedCornerShape(12.dp)).background(bg)
+            .border(1.dp, bc, RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled) { onClick() }.padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun KoveChip(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val fg = when {
+        !enabled -> K.dim
+        selected -> K.accent
+        else -> K.text
+    }
+    Box(
+        modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (selected) K.accentTint else K.panel2)
+            .border(1.dp, if (selected) K.accent.copy(alpha = 0.65f) else K.line, RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled) { onClick() }.padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = fg, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun KoveField(
+    label: String,
+    value: String,
+    onValue: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    mono: Boolean = false,
+    password: Boolean = false,
+    placeholder: String = "",
+) {
+    Column(modifier) {
+        Text(label, color = K.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValue,
+            placeholder = if (placeholder.isNotBlank()) ({ Text(placeholder, color = K.dim, fontSize = 13.sp, fontFamily = if (mono) Mono else Sans) }) else null,
+            textStyle = TextStyle(color = K.text, fontSize = 15.sp, fontFamily = if (mono) Mono else Sans),
+            visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = K.accent, unfocusedBorderColor = K.line,
+                focusedContainerColor = K.panel2, unfocusedContainerColor = K.panel2,
+                cursorColor = K.accent,
+            ),
         )
     }
 }
 
 @Composable
-private fun TopBar(keepOn: Boolean, onToggleKeepOn: () -> Unit) {
-    val connected = KoveBle.connected
-    val busy = KoveBle.connecting || KoveBle.scanning
-    val dot = when { connected -> K.green; busy -> K.accent; else -> K.dim }
-    Row(
-        Modifier.fillMaxWidth().background(K.panel).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun RideScreen(
+    onScan: () -> Unit,
+    onStopScan: () -> Unit,
+    onConnect: (BluetoothDevice) -> Unit,
+    onConnectLast: () -> Unit,
+    onOpenMirror: () -> Unit,
+    onStartMirror: () -> Unit,
+    onStopMirror: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Box(Modifier.size(9.dp).background(dot, RoundedCornerShape(5.dp)))
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text("KOVE TFT", color = K.text, fontSize = 15.sp, fontWeight = FontWeight.Black, letterSpacing = 1.6.sp)
-            Text(
-                (if (connected) "LIVE · ${KoveBle.deviceName} · ${KoveBle.speed} km/h"
-                else if (busy) KoveBle.status
-                else Lang.t("ლაივ დიაგნოსტიკა · მზადაა", "live diagnostics · idle")) +
-                    if (KoveRemote.lastOkAt > 0 && System.currentTimeMillis() - KoveRemote.lastOkAt < 8000) " · SYNC✓" else "",
-                color = K.muted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                fontFamily = FontFamily.Monospace,
-            )
-        }
-        MiniButton(if (keepOn) "SCREEN ON" else "SCREEN", active = keepOn, onClick = onToggleKeepOn)
-        Spacer(Modifier.width(6.dp))
-        MiniButton(if (Lang.ka) "EN" else "ქა", active = false, onClick = { Lang.ka = !Lang.ka })
+        ConnectionPanel(
+            onScan = onScan, onStopScan = onStopScan,
+            onConnect = onConnect, onConnectLast = onConnectLast,
+        )
+        Spacer(Modifier.height(22.dp))
+        TelemetryHero()
+        Spacer(Modifier.height(20.dp))
+        MirrorQuickCard(onOpenMirror = onOpenMirror, onStartMirror = onStartMirror, onStopMirror = onStopMirror)
+        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -383,285 +618,265 @@ private fun ConnectionPanel(
     val connected = KoveBle.connected
     val connecting = KoveBle.connecting
     val scanning = KoveBle.scanning
-    Panel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                Lang.t("კავშირი", "LINK"), color = K.text, fontSize = 12.sp,
-                fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f),
-            )
-            Text(
-                KoveBle.status,
-                color = when { connected -> K.green; connecting || scanning -> K.accent; else -> K.muted },
-                fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        }
+    val stateColor = when { connected -> K.green; connecting || scanning -> K.accent; else -> K.muted }
+    Column(Modifier.fillMaxWidth()) {
+        SectionHeader(Lang.t("დაკავშირება", "Connection"), trailing = null)
         Spacer(Modifier.height(8.dp))
-        if (connected) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(KoveBle.deviceName.ifBlank { "Kove TFT" }, color = K.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${KoveBle.deviceAddress} · MTU ${KoveBle.mtu}", color = K.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                }
-                MiniButton(Lang.t("გათიშვა", "DISCONNECT"), active = false) {
-                    KoveBle.disconnect()
-                    KoveTftService.stop(ctx)
-                }
-            }
-        } else if (connecting) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(16.dp), color = K.accent, strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    KoveBle.deviceName.ifBlank { "Kove TFT" } + " — " + KoveBle.status,
-                    color = K.text, fontSize = 12.sp, modifier = Modifier.weight(1f),
-                )
-                MiniButton(Lang.t("გაუქმება", "CANCEL"), false) {
-                    KoveBle.disconnect()
-                    KoveTftService.stop(ctx)
-                }
-            }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MiniButton(
-                    if (scanning) Lang.t("გაჩერება", "STOP SCAN") else Lang.t("სკანირება", "SCAN"),
-                    active = scanning,
-                    onClick = { if (scanning) onStopScan() else onScan() },
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (scanning) Lang.t("ვეძებ Kove-ს… (CQKY_…)", "Looking for Kove… (CQKY_…)")
-                    else Lang.t("Kove 525X BLE · E0FF / FFE1 / FFE2", "Kove 525X BLE · E0FF / FFE1 / FFE2"),
-                    color = K.muted, fontSize = 10.sp, modifier = Modifier.weight(1f),
-                )
-            }
-            if (KoveBle.lastDeviceAddress.isNotBlank() && !scanning) {
-                Spacer(Modifier.height(8.dp))
+        Surface(color = K.panel, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line)) {
+            Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(Lang.t("ბოლო მოწყობილობა", "Last device"), color = K.dim, fontSize = 9.sp)
-                        Text("${KoveBle.lastDeviceName.ifBlank { "Kove TFT" }} · ${KoveBle.lastDeviceAddress}", color = K.text, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    MiniButton(Lang.t("დაკავშირება", "CONNECT"), true) { onConnectLast() }
-                }
-            }
-            if (KoveBle.scanResults.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    Lang.t("ნაპოვნი მოწყობილობები — შეეხე დასაკავშირებლად", "Found devices — tap to connect"),
-                    color = K.dim, fontSize = 9.sp,
-                )
-                Spacer(Modifier.height(4.dp))
-                KoveBle.scanResults.forEach { row ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .padding(vertical = 3.dp)
-                            .background(K.panel2, RoundedCornerShape(8.dp))
-                            .border(1.dp, if (row.isKove) K.accent.copy(alpha = 0.5f) else K.line, RoundedCornerShape(8.dp))
-                            .clickable { onConnect(row.device) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(row.name, color = K.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (row.isKove) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("KOVE", color = K.accent, fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.border(1.dp, K.accent, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp))
-                                }
-                            }
-                            Text("${row.address} · RSSI ${row.rssi}", color = K.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                    Box(Modifier.size(8.dp).background(stateColor, RoundedCornerShape(50)))
+                    Spacer(Modifier.width(8.dp))
+                    Text(KoveBle.status, color = stateColor, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    if (connected) {
+                        KoveChip(Lang.t("გათიშვა", "Disconnect"), selected = false) {
+                            KoveBle.disconnect()
+                            KoveTftService.stop(ctx)
                         }
-                        Text(Lang.t("დაკავშირება", "CONNECT"), color = K.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                if (connected) {
+                    Text(KoveBle.deviceName.ifBlank { "Kove TFT" }, color = K.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(3.dp))
+                    Text("${KoveBle.deviceAddress} · MTU ${KoveBle.mtu}", color = K.muted, fontSize = 12.sp, fontFamily = Mono)
+                } else if (connecting) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp), color = K.accent, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(KoveBle.deviceName.ifBlank { "Kove TFT" }, color = K.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        KoveChip(Lang.t("გაუქმება", "Cancel"), selected = false) {
+                            KoveBle.disconnect()
+                            KoveTftService.stop(ctx)
+                        }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        KoveButton(
+                            if (scanning) Lang.t("სკანირების გაჩერება", "Stop scan") else Lang.t("Kove-ს ძებნა", "Find Kove"),
+                            modifier = Modifier.weight(1f), primary = true,
+                        ) { if (scanning) onStopScan() else onScan() }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (scanning) Lang.t("ვეძებ CQKY_ მოწყობილობებს…", "Looking for CQKY_ devices…")
+                        else Lang.t("Kove 525X · BLE E0FF", "Kove 525X · BLE E0FF"),
+                        color = K.muted, fontSize = 12.sp,
+                    )
+                    if (KoveBle.lastDeviceAddress.isNotBlank() && !scanning) {
+                        Spacer(Modifier.height(10.dp))
+                        DividerLine()
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(Lang.t("ბოლო მოწყობილობა", "Last device"), color = K.muted, fontSize = 12.sp)
+                                Text(KoveBle.lastDeviceName.ifBlank { "Kove TFT" }, color = K.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            KoveChip(Lang.t("დაკავშირება", "Connect"), selected = true, onClick = onConnectLast)
+                        }
+                    }
+                    if (KoveBle.scanResults.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        DividerLine()
+                        Spacer(Modifier.height(8.dp))
+                        KoveBle.scanResults.forEach { row ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(12.dp))
+                                    .clickable { onConnect(row.device) }.padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(row.name, color = K.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (row.isKove) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("KOVE", color = K.accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.border(1.dp, K.accent.copy(alpha = 0.6f), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 2.dp))
+                                        }
+                                    }
+                                    Text("${row.address} · RSSI ${row.rssi}", color = K.muted, fontSize = 11.sp, fontFamily = Mono)
+                                }
+                                Text(Lang.t("დაკავშირება", "Connect"), color = K.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+                KoveBle.lastError.takeIf { it.isNotBlank() && !connected }?.let {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(color = K.red.copy(alpha = 0.10f), shape = RoundedCornerShape(10.dp)) {
+                        Text("⚠ $it", color = K.red, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
                     }
                 }
             }
         }
-        KoveBle.lastError.takeIf { it.isNotBlank() && !connected }?.let {
-            Spacer(Modifier.height(6.dp))
-            Text("⚠ $it", color = K.red, fontSize = 10.sp)
-        }
     }
 }
 
 @Composable
-private fun TelemetryPanel() {
+private fun TelemetryHero() {
     val c = KoveBle.connected
-    Panel {
+    val speed = if (c) KoveBle.speed else 0
+    val max = if (c) KoveBle.maxSpeed else 0
+    val avg = if (c) KoveBle.averageSpeed else 0
+    Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("LIVE TELEMETRY", color = K.text, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+            Text(Lang.t("სიჩქარე", "Speed"), color = K.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             Text(
-                if (c && KoveBle.lastRxAt > 0) "updated ${formatTime(KoveBle.lastRxAt)}" else Lang.t("მონაცემები არ არის", "no data yet"),
-                color = K.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace,
+                if (c && KoveBle.lastRxAt > 0) Lang.t("განახლდა ${formatTime(KoveBle.lastRxAt)}", "updated ${formatTime(KoveBle.lastRxAt)}")
+                else Lang.t("მონაცემები არ არის", "No data yet"),
+                color = K.muted, fontSize = 11.sp,
             )
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatCard(
-                Modifier.weight(1f),
-                Lang.t("სიჩქარე", "SPEED"),
-                if (c) "${KoveBle.speed}" else "—", "km/h",
-                if (c) "max ${KoveBle.maxSpeed} · avg ${KoveBle.averageSpeed}" else "—",
-            )
-            StatCard(
-                Modifier.weight(1f),
-                Lang.t("ოდომეტრი", "ODOMETER"),
-                formatOdo(if (c) KoveBle.odometerKm else 0), "km",
-                if (c) "raw 0.1 km decoded" else "—",
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatCard(
-                Modifier.weight(1f),
-                Lang.t("ტრიპი", "TRIP"),
-                if (c) String.format(Locale.US, "%.1f", KoveBle.tripKm) else "—", "km",
-                "subtotal / 10",
-            )
-            StatCard(
-                Modifier.weight(1f),
-                Lang.t("საწვავი / რეინჯი", "FUEL / RANGE"),
-                if (c && KoveBle.remainingOil >= 0) "${KoveBle.remainingOil}" else "—",
-                if (c && KoveBle.enduranceKm >= 0) "bars · ${KoveBle.enduranceKm} km" else "bars",
-                "remaining_oil / endurance",
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatCard(
-                Modifier.weight(1f),
-                Lang.t("საბურავი", "TYRES"),
-                if (c && KoveBle.tirePressure > 0) String.format(Locale.US, "%.1f", KoveBle.tirePressure) else "—",
-                "TPMS",
-                "tire_pressure",
-            )
-            StatCard(
-                Modifier.weight(1f),
-                Lang.t("სიმაღლე", "ALTITUDE"),
-                if (c && KoveBle.altitude != null) "${KoveBle.altitude}" else "—", "m",
-                "msg 25 / type 17",
-            )
-        }
-        if (!c) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                Lang.t("დაუკავშირდი Kove-ს — მონაცემები ცოცხლად გამოჩნდება.", "Connect to Kove — live values will appear here."),
-                color = K.dim, fontSize = 10.sp,
-            )
-        }
-    }
-}
-
-@Composable
-private fun StatCard(modifier: Modifier, label: String, value: String, unit: String, sub: String) {
-    Column(
-        modifier.background(K.panel2, RoundedCornerShape(9.dp))
-            .border(1.dp, K.line, RoundedCornerShape(9.dp)).padding(9.dp)
-    ) {
-        Text(label, color = K.muted, fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp)
-        Spacer(Modifier.height(3.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(value, color = K.text, fontSize = 22.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace, maxLines = 1)
-            Spacer(Modifier.width(4.dp))
-            Text(unit, color = K.muted, fontSize = 9.sp, modifier = Modifier.padding(bottom = 3.dp), maxLines = 1)
         }
         Spacer(Modifier.height(2.dp))
-        Text(sub, color = K.dim, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Monospace)
-    }
-}
-
-@Composable
-private fun InfoPanel() {
-    val c = KoveBle.connected
-    val hasInfo = KoveBle.firmwareVersion.isNotBlank() || KoveBle.tuc.isNotBlank() || KoveBle.mtu > 0 || KoveBle.versionInfoPresent()
-    if (!c && !hasInfo) return
-    Panel {
-        Text("TFT / SCREEN INFO", color = K.text, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-        Spacer(Modifier.height(6.dp))
-        InfoLine("device", "${KoveBle.deviceName} · ${KoveBle.deviceAddress}")
-        if (KoveBle.firmwareVersion.isNotBlank()) InfoLine("firmware", KoveBle.firmwareVersion)
-        if (KoveBle.sysVersion.isNotBlank()) InfoLine("sys", KoveBle.sysVersion)
-        if (KoveBle.mcuVersion.isNotBlank()) InfoLine("mcu", KoveBle.mcuVersion)
-        if (KoveBle.btVersion.isNotBlank()) InfoLine("bt", KoveBle.btVersion)
-        if (KoveBle.tuc.isNotBlank()) InfoLine("TUC", KoveBle.tuc)
-        if (KoveBle.tucs != null) InfoLine("activated (tucs)", KoveBle.tucs.toString())
-        if (KoveBle.lockStatus != null) InfoLine("lock_status", KoveBle.lockStatus.toString())
-        if (KoveBle.needActive != null) InfoLine("need_active", KoveBle.needActive.toString())
-        if (KoveBle.bid.isNotBlank()) InfoLine("bid", KoveBle.bid)
-        InfoLine("MTU / RX", "${KoveBle.mtu} · ${KoveBle.rxCount} packets")
-        InfoLine(
-            "cloud live",
-            when {
-                !KoveRemote.configured -> "off (set KOVE_INGEST_URL + KOVE_INGEST_KEY to build)"
-                KoveRemote.lastOkAt > 0 -> "synced ${formatTime(KoveRemote.lastOkAt)} · ${KoveRemote.sentLogs} logs"
-                KoveRemote.lastError.isNotBlank() -> "error: ${KoveRemote.lastError.take(70)}"
-                else -> "connecting…"
-            },
-        )
-    }
-}
-
-private fun KoveBle.versionInfoPresent(): Boolean = firmwareVersion.isNotBlank() || sysVersion.isNotBlank() || mcuVersion.isNotBlank() || btVersion.isNotBlank()
-
-@Composable
-private fun InfoLine(k: String, v: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 1.5.dp)) {
-        Text(k, color = K.dim, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(100.dp))
-        Text(v, color = K.text, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
-    }
-}
-
-@Composable
-private fun ActionsPanel() {
-    val c = KoveBle.connected
-    var custom by rememberSaveable { mutableStateOf("") }
-    Panel {
-        Text(Lang.t("ბრძანებები", "COMMANDS"), color = K.text, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("PROBE" to "PROBE", "PAIR" to "PAIR", "VERSION" to "VERSION", "TUC" to "TUC", "CAR_INFO" to "CAR INFO", "CLOCK" to "CLOCK").forEach { (cmd, label) ->
-                MiniButton(label, active = false, enabled = c) { KoveBle.command(cmd) }
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                if (c) "$speed" else "—",
+                style = TextStyle(fontFamily = Sans, fontWeight = FontWeight.Light, fontSize = 76.sp, lineHeight = 78.sp, letterSpacing = (-2).sp, fontFeatureSettings = "tnum"),
+                color = K.text, maxLines = 1,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("km/h", color = K.muted, fontSize = 16.sp, modifier = Modifier.padding(bottom = 16.dp))
+            Spacer(Modifier.weight(1f))
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(bottom = 14.dp)) {
+                Text(Lang.t("მაქს ${if (c) max else "—"}", "max ${if (c) max else "—"}"), color = K.muted, fontSize = 12.sp)
+                Text(Lang.t("საშუალო ${if (c) avg else "—"}", "avg ${if (c) avg else "—"}"), color = K.muted, fontSize = 12.sp)
             }
         }
+        Spacer(Modifier.height(6.dp))
+        val frac = if (c) (speed / 180f).coerceIn(0f, 1f) else 0f
+        Box(Modifier.fillMaxWidth().height(3.dp).background(K.line, RoundedCornerShape(3.dp))) {
+            Box(Modifier.fillMaxWidth(frac).height(3.dp).background(K.accent, RoundedCornerShape(3.dp)))
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.weight(1.25f)) {
+                Text(Lang.t("რეინჯი", "Range"), color = K.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        if (c && KoveBle.enduranceKm >= 0) "${KoveBle.enduranceKm}" else "—",
+                        style = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 34.sp, lineHeight = 36.sp, fontFeatureSettings = "tnum"),
+                        color = K.text,
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text("km", color = K.muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
+                }
+                Spacer(Modifier.height(6.dp))
+                FuelBars(if (c) KoveBle.remainingOil else -1)
+            }
+            Box(Modifier.width(1.dp).height(70.dp).background(K.line))
+            Column(Modifier.weight(1f)) {
+                Text(Lang.t("საბურავი", "Tyres"), color = K.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        if (c && KoveBle.tirePressure > 0) String.format(Locale.US, "%.1f", KoveBle.tirePressure) else "—",
+                        style = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 34.sp, lineHeight = 36.sp, fontFeatureSettings = "tnum"),
+                        color = K.text,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("bar", color = K.muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(Lang.t("TPMS", "TPMS"), color = K.dim, fontSize = 11.sp)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        DividerLine()
+        MetricRow(Lang.t("ტრიპი", "Trip"), if (c) String.format(Locale.US, "%.1f", KoveBle.tripKm) else "—", "km")
+        DividerLine()
+        MetricRow(Lang.t("ოდომეტრი", "Odometer"), if (c) formatOdo(KoveBle.odometerKm) else "—", "km")
+        DividerLine()
+        MetricRow(Lang.t("სიმაღლე", "Altitude"), if (c && KoveBle.altitude != null) "${KoveBle.altitude}" else "—", "m")
+        if (!c) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                Lang.t("დაუკავშირდი Kove-ს — მონაცემები აქ ცოცხლად გამოჩნდება.", "Connect to Kove — live values will appear here."),
+                color = K.muted, fontSize = 12.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetricRow(label: String, value: String, unit: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = K.muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text(
+            value,
+            style = TextStyle(fontFamily = Sans, fontWeight = FontWeight.Medium, fontSize = 18.sp, fontFeatureSettings = "tnum"),
+            color = K.text,
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(unit, color = K.muted, fontSize = 12.sp, modifier = Modifier.width(24.dp))
+    }
+}
+
+@Composable
+private fun FuelBars(bars: Int) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        repeat(8) { i ->
+            Box(
+                Modifier.width(18.dp).height(6.dp).background(
+                    if (bars > i) K.text else K.line, RoundedCornerShape(3.dp)
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun MirrorQuickCard(
+    onOpenMirror: () -> Unit,
+    onStartMirror: () -> Unit,
+    onStopMirror: () -> Unit,
+) {
+    val active = KoveMirror.active
+    val connected = KoveBle.connected
+    val ready = connected && KoveMirror.W > 0
+    Column(Modifier.fillMaxWidth()) {
+        SectionHeader(Lang.t("TFT მირორინგი", "TFT Mirror"))
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("POLL", color = K.dim, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(6.dp))
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                val opts = listOf(0 to "OFF", 1000 to "1s", 2000 to "2s", 5000 to "5s", 10000 to "10s")
-                opts.forEach { (ms, label) ->
-                    val active = if (ms == 0) !KoveBle.autoPoll else (KoveBle.autoPoll && KoveBle.pollMs == ms)
-                    MiniButton(label, active = active, enabled = c) {
-                        if (ms == 0) KoveBle.setPolling(false, KoveBle.pollMs) else KoveBle.setPolling(true, ms)
+        Surface(color = K.panel, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line)) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).background(if (active) K.green else K.dim, RoundedCornerShape(50)))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (active) KoveMirror.status else Lang.t("მზადაა მისაბმელად", "Ready to mirror"),
+                        color = if (active) K.accent else K.muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (active && KoveMirror.frames > 0) {
+                        Text("${KoveMirror.frames}", color = K.green, fontSize = 12.sp, fontFamily = Mono)
                     }
+                }
+                Spacer(Modifier.height(12.dp))
+                if (active) {
+                    KoveButton(Lang.t("მირორინგის გაჩერება", "Stop mirror"), Modifier.fillMaxWidth(), primary = false, danger = true, onClick = onStopMirror)
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KoveButton(Lang.t("მირორინგის დაწყება", "Start mirror"), Modifier.weight(1f), enabled = connected, primary = true, onClick = onStartMirror)
+                        KoveButton(Lang.t("პარამეტრები", "Setup"), Modifier.weight(0.8f), primary = false, onClick = onOpenMirror)
+                    }
+                }
+                if (!active) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        Lang.t("დასაწყებად: BLE → Wi-Fi → START → მოტოზე UP ~2 წმ.", "To start: BLE → Wi-Fi → START → hold UP on dash ~2 s."),
+                        color = K.muted, fontSize = 12.sp,
+                    )
+                }
+                if (!ready && !active) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(Lang.t("ჯერ დაუკავშირდი Kove-ს BLE-ით.", "Connect Kove over BLE first."), color = K.muted, fontSize = 12.sp)
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = custom,
-                onValueChange = { custom = it },
-                placeholder = { Text("{\"msg_id\":27,\"func\":\"TUC\",\"act\":\"GET\"}", color = K.dim, fontSize = 10.sp, fontFamily = FontFamily.Monospace) },
-                textStyle = androidx.compose.ui.text.TextStyle(color = K.text, fontSize = 10.sp, fontFamily = FontFamily.Monospace),
-                singleLine = true,
-                modifier = Modifier.weight(1f).height(48.dp),
-                shape = RoundedCornerShape(8.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = K.accent, unfocusedBorderColor = K.line,
-                    focusedContainerColor = K.panel2, unfocusedContainerColor = K.panel2,
-                    cursorColor = K.accent,
-                ),
-            )
-            Spacer(Modifier.width(6.dp))
-            MiniButton(Lang.t("გაგზავნა", "SEND"), active = true, enabled = c && custom.isNotBlank()) {
-                KoveBle.sendJson(custom)
-            }
-        }
     }
 }
 
 @Composable
-private fun MirrorPanel(
+private fun MirrorScreen(
     ssid: String,
     pass: String,
     onSsid: (String) -> Unit,
@@ -673,134 +888,224 @@ private fun MirrorPanel(
 ) {
     val c = KoveBle.connected
     val active = KoveMirror.active
-    Panel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                Lang.t("TFT მირორინგი · Wi-Fi", "TFT MIRROR · Wi-Fi"),
-                color = K.text, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp,
-                modifier = Modifier.weight(1f),
-            )
-            Text("${KoveMirror.W}×${KoveMirror.H}", color = K.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-        }
-        Spacer(Modifier.height(4.dp))
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        SectionHeader(Lang.t("TFT მირორინგი · Wi-Fi", "TFT Mirror · Wi-Fi"), trailing = "${KoveMirror.W}×${KoveMirror.H}")
+        Spacer(Modifier.height(8.dp))
         Text(
             Lang.t(
-                "ლოკალური Wi-Fi (ინტერნეტს არ გამორთავს). BLE → Wi-Fi → START MIRROR → მოტოზე UP ~2 წმ. FILL = ტელეფონი ჰორიზონტალურად, შავი ზოლების გარეშე (ცენტრით).",
-                "Local-only Wi-Fi (keeps mobile internet). BLE → Wi-Fi → START MIRROR → long-press UP on the dash. FILL = phone landscape, no letterbox bars (center crop).",
+                "ლოკალური Wi-Fi (მობილური ინტერნეტი რჩება). პაროლს QR-დან ავტომატურად ჩავწერთ.",
+                "Local-only Wi-Fi (mobile internet stays on). QR fills SSID + password automatically.",
             ),
-            color = K.muted, fontSize = 9.sp, lineHeight = 12.sp,
+            color = K.muted, fontSize = 12.sp, lineHeight = 17.sp,
         )
+        Spacer(Modifier.height(14.dp))
+        KoveField(Lang.t("Wi-Fi SSID", "Wi-Fi SSID"), ssid, onSsid, Modifier.fillMaxWidth(), mono = true)
+        Spacer(Modifier.height(10.dp))
+        KoveField(Lang.t("პაროლი", "Password"), pass, onPass, Modifier.fillMaxWidth(), password = true)
+        Spacer(Modifier.height(10.dp))
+        KoveButton(Lang.t("QR კოდის სკანირება", "Scan QR code"), Modifier.fillMaxWidth(), primary = false, onClick = onQr)
+        Spacer(Modifier.height(18.dp))
+        Text(Lang.t("ზომა", "Size"), color = K.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(
-                value = ssid,
-                onValueChange = onSsid,
-                label = { Text("Wi-Fi SSID", color = K.dim, fontSize = 9.sp) },
-                textStyle = androidx.compose.ui.text.TextStyle(color = K.text, fontSize = 11.sp, fontFamily = FontFamily.Monospace),
-                singleLine = true,
-                modifier = Modifier.weight(1.2f).height(56.dp),
-                shape = RoundedCornerShape(8.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = K.accent, unfocusedBorderColor = K.line,
-                    focusedContainerColor = K.panel2, unfocusedContainerColor = K.panel2,
-                    cursorColor = K.accent,
-                ),
-            )
-            OutlinedTextField(
-                value = pass,
-                onValueChange = onPass,
-                label = { Text(Lang.t("პაროლი", "password"), color = K.dim, fontSize = 9.sp) },
-                textStyle = androidx.compose.ui.text.TextStyle(color = K.text, fontSize = 11.sp, fontFamily = FontFamily.Monospace),
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.weight(1f).height(56.dp),
-                shape = RoundedCornerShape(8.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = K.accent, unfocusedBorderColor = K.line,
-                    focusedContainerColor = K.panel2, unfocusedContainerColor = K.panel2,
-                    cursorColor = K.accent,
-                ),
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(Lang.t("ზომა", "SIZE"), color = K.dim, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(6.dp))
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                listOf(800 to 480, 1024 to 600, 1280 to 640, 800 to 640).forEach { (w, h) ->
-                    MiniButton("$w×$h", active = KoveMirror.W == w && KoveMirror.H == h, enabled = !active) {
-                        KoveMirror.setSize(w, h)
-                        LogStore.add("MIRROR", "size set to ${w}x${h}")
-                    }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(800 to 480, 1024 to 600, 1280 to 640, 800 to 640).forEach { (w, h) ->
+                KoveChip(
+                    "$w×$h", selected = KoveMirror.W == w && KoveMirror.H == h,
+                    modifier = Modifier.weight(1f), enabled = !active,
+                ) {
+                    KoveMirror.setSize(w, h)
+                    LogStore.add("MIRROR", "size set to ${w}x${h}")
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            MiniButton("FILL", active = KoveMirror.fillScreen, enabled = !active, onClick = onFill)
-            Spacer(Modifier.width(6.dp))
-            Text(
-                Lang.t(
-                    if (KoveMirror.fillActive) "ცენტრიდან crop აქტიურია" else "ჰორიზონტალურად — მთელი ეკრანი შავი ზოლების გარეშე",
-                    if (KoveMirror.fillActive) "center-crop active" else "landscape — fill screen, no bars",
-                ),
-                color = if (KoveMirror.fillScreen) K.accent else K.dim, fontSize = 9.sp,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (active) {
-                MiniButton(Lang.t("გაჩერება", "STOP MIRROR"), active = true, onClick = onStop)
-            } else {
-                MiniButton("START MIRROR", active = true, enabled = c && ssid.isNotBlank(), onClick = onStart)
-            }
-            MiniButton("QR", active = false, onClick = onQr)
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                MirrorBadge("Wi-Fi", KoveMirror.wifiConnected || KoveWifi.connected)
-                MirrorBadge("CTRL", KoveMirror.controlConnected)
-                MirrorBadge("VIDEO", KoveMirror.videoConnected)
-                MirrorBadge("HB", KoveMirror.heartbeatConnected)
-                if (KoveMirror.fillScreen) MirrorBadge("FILL", KoveMirror.fillActive)
+        Spacer(Modifier.height(14.dp))
+        Surface(color = K.panel, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("FILL · " + Lang.t("სრული ეკრანი", "Fill screen"), color = K.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (KoveMirror.fillActive) Lang.t("ცენტრიდან crop აქტიურია", "Center-crop active")
+                        else Lang.t("ჰორიზონტალურად — შავი ზოლების გარეშე", "Landscape — no letterbox bars"),
+                        color = if (KoveMirror.fillScreen) K.accent else K.muted, fontSize = 12.sp,
+                    )
+                }
+                Switch(checked = KoveMirror.fillScreen, onCheckedChange = { onFill() }, enabled = !active)
             }
         }
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Telltale("Wi-Fi", KoveMirror.wifiConnected || KoveWifi.connected)
+            Telltale("CTRL", KoveMirror.controlConnected)
+            Telltale("VIDEO", KoveMirror.videoConnected)
+            Telltale("HB", KoveMirror.heartbeatConnected)
+            if (KoveMirror.fillScreen) Telltale("FILL", KoveMirror.fillActive)
+        }
+        Spacer(Modifier.height(14.dp))
+        if (active) {
+            KoveButton(Lang.t("მირორინგის გაჩერება", "Stop mirror"), Modifier.fillMaxWidth(), primary = false, danger = true, onClick = onStop)
+        } else {
+            KoveButton(Lang.t("მირორინგის დაწყება", "Start mirror"), Modifier.fillMaxWidth(), enabled = c && ssid.isNotBlank(), primary = true, onClick = onStart)
+        }
+        Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                KoveMirror.status,
-                color = if (active) K.accent else K.muted, fontSize = 9.sp,
-                fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
-            if (KoveMirror.frames > 0) {
-                Spacer(Modifier.width(6.dp))
-                Text("${KoveMirror.frames} frames", color = K.green, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-            }
+            Text(KoveMirror.status, color = if (active) K.accent else K.muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            if (KoveMirror.frames > 0) Text("${KoveMirror.frames} frames", color = K.green, fontSize = 11.sp, fontFamily = Mono)
         }
         if (KoveMirror.lastError.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
-            Text("⚠ ${KoveMirror.lastError}", color = K.red, fontSize = 9.sp)
+            Spacer(Modifier.height(8.dp))
+            Surface(color = K.red.copy(alpha = 0.10f), shape = RoundedCornerShape(10.dp)) {
+                Text("⚠ ${KoveMirror.lastError}", color = K.red, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
+            }
         }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            Lang.t(
+                "START-ის შემდეგ დაშბორდზე UP ღილაკი დაიჭირე ~2 წამი. FILL საჭიროებს ტელეფონის ჰორიზონტალურ მდგომარეობას.",
+                "After START, hold UP on the dash for ~2 s. FILL requires the phone in landscape.",
+            ),
+            color = K.muted, fontSize = 12.sp, lineHeight = 17.sp,
+        )
         if (!c) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                Lang.t("მირორინგამდე საჭიროა BLE კავშირი (PAIR/მონაცემები).", "BLE connection is required before mirroring."),
-                color = K.dim, fontSize = 9.sp,
-            )
+            Spacer(Modifier.height(8.dp))
+            Text(Lang.t("მირორინგამდე საჭიროა BLE კავშირი.", "BLE connection is required before mirroring."), color = K.muted, fontSize = 12.sp)
         }
+        Spacer(Modifier.height(10.dp))
     }
 }
 
 @Composable
-private fun MirrorBadge(label: String, ok: Boolean) {
-    Box(
-        Modifier.background(if (ok) K.green.copy(alpha = 0.16f) else K.panel2, RoundedCornerShape(6.dp))
-            .border(1.dp, if (ok) K.green else K.line, RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 3.dp)
+private fun Telltale(label: String, on: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(7.dp).background(if (on) K.green else K.line, RoundedCornerShape(50)))
+        Spacer(Modifier.width(5.dp))
+        Text("$label ${if (on) "✓" else "·"}", color = if (on) K.green else K.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun InfoScreen() {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Text(
-            "$label ${if (ok) "✓" else "·"}",
-            color = if (ok) K.green else K.dim, fontSize = 8.5.sp,
-            fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
-        )
+        InfoPanel()
+    }
+}
+
+@Composable
+private fun InfoPanel() {
+    val c = KoveBle.connected
+    val hasInfo = KoveBle.firmwareVersion.isNotBlank() || KoveBle.tuc.isNotBlank() || KoveBle.mtu > 0 || KoveBle.versionInfoPresent()
+    Column(Modifier.fillMaxWidth()) {
+        SectionHeader(Lang.t("მოწყობილობის ინფორმაცია", "Device info"))
+        Spacer(Modifier.height(8.dp))
+        Surface(color = K.panel, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line)) {
+            Column(Modifier.padding(14.dp)) {
+                if (!hasInfo && !c) {
+                    Text(Lang.t("ჯერ არ არის ინფორმაცია — დაუკავშირდი Kove-ს BLE-ით.", "No information yet — connect Kove over BLE."), color = K.muted, fontSize = 13.sp)
+                } else {
+                    InfoLine("device", "${KoveBle.deviceName} · ${KoveBle.deviceAddress}")
+                    if (KoveBle.firmwareVersion.isNotBlank()) InfoLine("firmware", KoveBle.firmwareVersion)
+                    if (KoveBle.sysVersion.isNotBlank()) InfoLine("sys", KoveBle.sysVersion)
+                    if (KoveBle.mcuVersion.isNotBlank()) InfoLine("mcu", KoveBle.mcuVersion)
+                    if (KoveBle.btVersion.isNotBlank()) InfoLine("bt", KoveBle.btVersion)
+                    if (KoveBle.tuc.isNotBlank()) InfoLine("TUC", KoveBle.tuc)
+                    if (KoveBle.tucs != null) InfoLine("activated (tucs)", KoveBle.tucs.toString())
+                    if (KoveBle.lockStatus != null) InfoLine("lock_status", KoveBle.lockStatus.toString())
+                    if (KoveBle.needActive != null) InfoLine("need_active", KoveBle.needActive.toString())
+                    if (KoveBle.bid.isNotBlank()) InfoLine("bid", KoveBle.bid)
+                    InfoLine("MTU / RX", "${KoveBle.mtu} · ${KoveBle.rxCount} packets")
+                    InfoLine(
+                        "cloud sync",
+                        when {
+                            !KoveRemote.configured -> Lang.t("გამორთულია", "off")
+                            KoveRemote.lastOkAt > 0 -> "synced ${formatTime(KoveRemote.lastOkAt)} · ${KoveRemote.sentLogs} logs"
+                            KoveRemote.lastError.isNotBlank() -> "error: ${KoveRemote.lastError.take(70)}"
+                            else -> Lang.t("მუშაობს…", "connecting…")
+                        },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(Lang.t("პროტოკოლის დეტალები — დიაგნოსტიკის ჩანართში.", "Protocol details live in the Console tab."), color = K.muted, fontSize = 12.sp)
+    }
+}
+
+private fun KoveBle.versionInfoPresent(): Boolean = firmwareVersion.isNotBlank() || sysVersion.isNotBlank() || mcuVersion.isNotBlank() || btVersion.isNotBlank()
+
+@Composable
+private fun InfoLine(k: String, v: String) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+        Text(k, color = K.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(2.dp))
+        Text(v, color = K.text, fontSize = 13.sp, fontFamily = Mono, lineHeight = 17.sp)
+    }
+    DividerLine()
+}
+
+@Composable
+private fun ConsoleScreen() {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        ActionsPanel()
+        Spacer(Modifier.height(8.dp))
+        LogPanel(Modifier.weight(1f).fillMaxWidth())
+    }
+}
+
+@Composable
+private fun ActionsPanel() {
+    val c = KoveBle.connected
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var custom by rememberSaveable { mutableStateOf("") }
+    Surface(color = K.panel, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(Lang.t("დიაგნოსტიკა", "Diagnostics"), color = K.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(Lang.t("ბრძანებები · POLL · JSON", "Commands · Poll · JSON"), color = K.muted, fontSize = 11.sp)
+                }
+                Text(if (expanded) Lang.t("დამალვა", "Hide") else Lang.t("გახსნა", "Open"), color = K.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(12.dp))
+            }
+            if (expanded) {
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("PROBE", "PAIR", "VERSION", "TUC", "CAR_INFO", "CLOCK").chunked(3).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { cmd ->
+                                KoveChip(
+                                    when (cmd) { "CAR_INFO" -> "CAR INFO"; else -> cmd },
+                                    selected = false, enabled = c, modifier = Modifier.weight(1f),
+                                ) { KoveBle.command(cmd) }
+                            }
+                        }
+                        if (row.size == 3 && row.first() != "TUC") Spacer(Modifier.height(6.dp))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("POLL", color = K.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(0 to "OFF", 1000 to "1s", 2000 to "2s", 5000 to "5s", 10000 to "10s").forEach { (ms, label) ->
+                        val sel = if (ms == 0) !KoveBle.autoPoll else (KoveBle.autoPoll && KoveBle.pollMs == ms)
+                        KoveChip(label, selected = sel, enabled = c, modifier = Modifier.weight(1f)) {
+                            if (ms == 0) KoveBle.setPolling(false, KoveBle.pollMs) else KoveBle.setPolling(true, ms)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                KoveField(
+                    Lang.t("JSON ბრძანება", "JSON command"), custom, { custom = it },
+                    Modifier.fillMaxWidth(), mono = true,
+                    placeholder = "{\"msg_id\":27,\"func\":\"TUC\",\"act\":\"GET\"}",
+                )
+                Spacer(Modifier.height(8.dp))
+                KoveButton(Lang.t("გაგზავნა", "Send"), Modifier.fillMaxWidth(), enabled = c && custom.isNotBlank(), primary = true) {
+                    KoveBle.sendJson(custom)
+                }
+            }
+        }
     }
 }
 
@@ -824,127 +1129,85 @@ private fun LogPanel(modifier: Modifier = Modifier) {
     }
     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
-    Column(
-        modifier.background(K.logBg, RoundedCornerShape(10.dp))
-            .border(1.dp, K.line, RoundedCornerShape(10.dp))
-            .padding(8.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("LIVE LOG", color = K.text, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Spacer(Modifier.width(6.dp))
-            Text("${filtered.size}${if (hold) " · HELD" else ""}", color = if (hold) K.accent else K.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-            Spacer(Modifier.weight(1f))
-            MiniButton(if (hold) Lang.t("LIVE", "LIVE") else "HOLD", active = hold) {
-                if (hold) { hold = false; held = emptyList() }
-                else { held = LogStore.entries.toList(); hold = true }
+    Surface(color = K.logBg, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line), modifier = modifier) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(Lang.t("კონსოლი", "Console"), color = K.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(8.dp))
+                Text("${filtered.size}${if (hold) Lang.t(" · შეჩერებული", " · held") else ""}", color = if (hold) K.accent else K.muted, fontSize = 12.sp)
+                Spacer(Modifier.weight(1f))
+                KoveChip(if (hold) Lang.t("ლაივი", "Live") else "Hold", selected = hold) {
+                    if (hold) { hold = false; held = emptyList() }
+                    else { held = LogStore.entries.toList(); hold = true }
+                }
+                Spacer(Modifier.width(4.dp))
+                KoveChip(if (autoScroll) "Auto" else "Manual", selected = autoScroll) { autoScroll = !autoScroll }
             }
-            Spacer(Modifier.width(5.dp))
-            MiniButton("AUTO", active = autoScroll) { autoScroll = !autoScroll }
-        }
-        Spacer(Modifier.height(5.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("ALL", "RX", "TX", "DATA", "ERR", "SYS").forEach { f ->
-                    MiniButton(f, active = filter == f) { filter = f }
+                    KoveChip(f, selected = filter == f, modifier = Modifier.weight(1f)) { filter = f }
                 }
             }
-            Spacer(Modifier.width(4.dp))
-            MiniButton(Lang.t("კოპირ", "COPY"), false) {
-                val text = LogStore.buildText(filtered)
-                cm.setPrimaryClip(ClipData.newPlainText("Kove TFT log", text))
-                Toast.makeText(ctx, Lang.t("დაკოპირდა", "Copied"), Toast.LENGTH_SHORT).show()
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                KoveChip(Lang.t("კოპირება", "Copy"), selected = false, modifier = Modifier.weight(1f)) {
+                    val text = LogStore.buildText(filtered)
+                    cm.setPrimaryClip(ClipData.newPlainText("Kove TFT log", text))
+                    Toast.makeText(ctx, Lang.t("დაკოპირდა", "Copied"), Toast.LENGTH_SHORT).show()
+                }
+                KoveChip(Lang.t("გაზიარება", "Share"), selected = false, modifier = Modifier.weight(1f)) { LogStore.shareLatest(ctx) }
+                KoveChip(Lang.t("გასუფთავება", "Clear"), selected = false, modifier = Modifier.weight(1f)) {
+                    if (hold) held = emptyList()
+                    LogStore.clearDisplay()
+                }
             }
-            Spacer(Modifier.width(4.dp))
-            MiniButton(Lang.t("გაზიარ", "SHARE"), false) { LogStore.shareLatest(ctx) }
-            Spacer(Modifier.width(4.dp))
-            MiniButton(Lang.t("გასუფთ", "CLEAR"), false) {
-                if (hold) held = emptyList()
-                LogStore.clearDisplay()
-            }
-        }
-        Spacer(Modifier.height(5.dp))
-        Text(
-            Lang.t("ტელეფონის ფაილში ავტომატურად ინახება · kove-tft-*.jsonl", "auto-saved to phone file · kove-tft-*.jsonl"),
-            color = K.dim, fontSize = 8.5.sp, fontFamily = FontFamily.Monospace,
-        )
-        Spacer(Modifier.height(4.dp))
-        Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF040607), RoundedCornerShape(7.dp)).padding(5.dp)) {
-            if (filtered.isEmpty()) {
-                Text(
-                    Lang.t("ლოგი ცარიელია — დაუკავშირდი ან დააჭირე PROBE-ს", "Log is empty — connect or press PROBE"),
-                    color = K.dim, fontSize = 10.sp, fontFamily = FontFamily.Monospace,
-                )
-            } else {
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    itemsIndexed(filtered) { _, e ->
-                        val col = when (e.dir) {
-                            "RX" -> K.blue
-                            "TX" -> K.purple
-                            "DATA" -> K.green
-                            "ERR" -> K.red
-                            "SYS" -> K.accent
-                            else -> K.muted
-                        }
-                        Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
-                            Text(
-                                SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(e.ts)),
-                                color = K.dim, fontSize = 9.sp, fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.width(62.dp),
-                            )
-                            Text(
-                                e.dir.padEnd(4), color = col, fontSize = 9.sp, fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace, modifier = Modifier.width(34.dp),
-                            )
-                            Text(
-                                e.text, color = if (e.dir == "ERR") K.red else K.text,
-                                fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, lineHeight = 12.sp,
-                                modifier = Modifier.weight(1f),
-                            )
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (filtered.isEmpty()) {
+                    Text(
+                        Lang.t("ლოგი ცარიელია — დაუკავშირდი ან გახსენი დიაგნოსტიკა.", "Log is empty — connect or open Diagnostics."),
+                        color = K.muted, fontSize = 12.sp,
+                    )
+                } else {
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                        itemsIndexed(filtered) { _, e ->
+                            LogRow(e)
                         }
                     }
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                Lang.t("ავტომატურად ინახება ტელეფონში · kove-tft-*.jsonl", "Auto-saved on phone · kove-tft-*.jsonl"),
+                color = K.muted, fontSize = 11.sp,
+            )
         }
     }
 }
 
 @Composable
-private fun MiniButton(
-    text: String,
-    active: Boolean,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val bg = when {
-        !enabled -> K.panel
-        active -> K.accent
-        else -> K.panel2
+private fun LogRow(e: LogEntry) {
+    val col = when (e.dir) {
+        "RX" -> K.blue
+        "TX" -> K.purple
+        "DATA" -> K.green
+        "ERR" -> K.red
+        "SYS" -> K.accent
+        else -> K.muted
     }
-    val fg = when {
-        !enabled -> K.dim
-        active -> Color(0xFF15120A)
-        else -> K.text
-    }
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(7.dp))
-            .background(bg)
-            .border(1.dp, if (active && enabled) K.accent else K.line, RoundedCornerShape(7.dp))
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 5.dp)
-    ) {
-        Text(text, color = fg, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1)
-    }
-}
-
-@Composable
-private fun Panel(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        color = K.panel,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, K.line),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(10.dp), content = content)
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(
+            SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(e.ts)),
+            color = K.dim, fontSize = 10.sp, fontFamily = Mono, modifier = Modifier.width(60.dp),
+        )
+        Text(
+            e.dir, color = col, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+            fontFamily = Mono, modifier = Modifier.width(40.dp),
+        )
+        Text(
+            e.text, color = if (e.dir == "ERR") K.red else K.text,
+            fontSize = 11.sp, fontFamily = Mono, lineHeight = 16.sp, modifier = Modifier.weight(1f),
+        )
     }
 }

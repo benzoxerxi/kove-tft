@@ -74,6 +74,14 @@ KOVE_KEYSTORE_PASSWORD=… KOVE_KEY_ALIAS=… KOVE_KEY_PASSWORD=… \
 
 ---
 
+
+### Interface
+
+The demo app uses a dark "night binnacle" cockpit design with a daylight/parchment theme
+for direct sun, four top-level destinations (Ride, Mirror, Console, Info), a hero speed
+readout with a sweep rail, telltale status lamps, and larger touch targets. All existing
+diagnostics, QR pairing, mirroring and log tools are kept.
+
 ## Use `:core` in your own app
 
 The library module lives in [`core/`](core). It contains BLE, protocol parsing, local-only Wi-Fi,
