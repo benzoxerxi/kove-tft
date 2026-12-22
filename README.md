@@ -1,0 +1,176 @@
+# Kove TFT
+
+Open-source Android toolkit for working with the **Kove 525X TFT** cluster:
+
+- **BLE live telemetry** — speed, odometer, trip, fuel/range, tyre pressure, firmware, TUC state
+- **Diagnostic console** — live logs, custom JSON commands, optional remote log sink
+- **TFT screen mirroring** — phone screen over the bike's local-only Wi-Fi AP (H.264, 800×480@30fps)
+- **QR pairing** — reads the dashboard's SoftAP QR and fills SSID + password
+
+The repository contains a reusable library module (`:core`) and a demo app (`:app`).
+
+> **Disclaimer:** This is an independent, community reverse-engineering project.
+> It is **not affiliated with, endorsed by, or supported by Kove or ThinkerRide**.
+> Protocol behaviour can change with dashboard firmware. Use at your own risk.
+
+---
+
+## Verified setup
+
+| Item | Value |
+|---|---|
+| Bike | Kove 525X (5" non-touch TFT) |
+| Firmware tested | `SV=2.0.4`, `TUC=…` activated (`tucs=1`), `productForm=8` |
+| Phone | OnePlus Nord 6, Android 16/17 (OxygenOS) |
+| Mirroring | 800×480 H.264 over local-only Wi-Fi, 30 fps |
+| Projection trigger | **Long-press the `UP` button on the dash for ~2 s** |
+
+The dashboard must already be activated (`tucs=1`). This project reads that state; it does not forge or bypass activation.
+
+---
+
+## Demo app quick start
+
+```bash
+git clone https://github.com/benzoxerxi/kove-tft.git
+cd kove-tft
+./gradlew :app:assembleDebug
+# APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+1. Install the APK and grant Bluetooth / Nearby devices / Location / Notifications (tap **SCAN** once).
+2. At the bike: open the app — it auto-connects to the last Kove dash (or tap **SCAN** → `CQKY_…`).
+3. Tap **QR** and scan the QR shown on the dashboard's Wi-Fi screen to fill SSID + password.
+4. Tap **START MIRROR**, allow screen capture, then **long-press `UP` on the dash for ~2 seconds**.
+5. Mirroring connects on TCP `17818` (control), `15456` (video), `15457` (heartbeat).
+
+Tested mirror sizes: `800×480` (default), `1024×600`, `1280×640`, `800×640`.
+If the bike's Wi-Fi network fails to join, check that Wi-Fi is enabled on the phone and that the dashboard is on its Wi-Fi/QR screen.
+
+Optional build-time settings (for a self-hosted telemetry sink):
+
+```bash
+KOVE_INGEST_URL="https://example.com/api/kove/ingest" \
+KOVE_INGEST_KEY="your-key" \
+./gradlew :app:assembleDebug
+```
+
+The remote sink is **disabled by default**; nothing is uploaded unless both variables are set.
+It `POST`s JSON with `X-Kove-Key: <key>` (telemetry, mirror state, log tail).
+
+Release signing (optional):
+
+```bash
+KOVE_KEYSTORE=/path/to/release.keystore \
+KOVE_KEYSTORE_PASSWORD=… KOVE_KEY_ALIAS=… KOVE_KEY_PASSWORD=… \
+./gradlew :app:assembleRelease
+```
+
+---
+
+## Use `:core` in your own app
+
+The library module lives in [`core/`](core). It contains BLE, protocol parsing, local-only Wi-Fi,
+TFT mirroring, QR parsing and log storage. It does not depend on Compose UI (only Compose runtime
+for observable state properties).
+
+### Add the module
+
+Copy `core/` into your project (or add this repository as a Gradle composite/submodule) and:
+
+```kotlin
+// settings.gradle.kts
+include(":core")
+
+// app/build.gradle.kts
+implementation(project(":core"))
+```
+
+> A JitPack / Maven publication can be added from the same module if you prefer a versioned artifact.
+
+### Permissions
+
+`core`'s manifest contributes the BLE, Wi-Fi and network permissions. Your app must also declare
+the foreground-service permissions if it hosts mirroring itself:
+
+```xml
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+```
+
+Request at runtime: `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, `NEARBY_WIFI_DEVICES`,
+`ACCESS_FINE_LOCATION` (pre-Android 12 scans), and `POST_NOTIFICATIONS` on Android 13+.
+
+`LogStore.shareLatest()` uses a `FileProvider` with authority `${applicationId}.files`.
+If your app does not declare one, the file share falls back to sharing the log text.
+
+### Minimal integration
+
+```kotlin
+import com.benzos.kovetft.core.KoveBle
+import com.benzos.kovetft.core.KoveMirror
+import com.benzos.kovetft.core.KoveQr
+
+// 1. BLE telemetry
+KoveBle.init(applicationContext)
+KoveBle.onUpdate = { /* recompose / update UI */ }
+if (KoveBle.hasScanPermissions(this)) {
+    KoveBle.connectLast()        // or KoveBle.startScan(), then KoveBle.connect(device)
+}
+
+// Observe (Compose State, or read from callbacks):
+val odoKm = KoveBle.odometerKm          // already in km
+val speed = KoveBle.speed               // km/h
+val range = KoveBle.enduranceKm
+val connected = KoveBle.connected
+
+// 2. Parse the dashboard Wi-Fi QR (camera UI is up to your app)
+val (ssid, password) = KoveQr.parse(qrText) ?: return
+
+// 3. Mirroring — host app owns the foreground service + MediaProjection consent
+//    (Android 14+: service must be started with mediaProjection FGS type first)
+KoveMirror.setSize(800, 480)
+KoveMirror.onUpdate = { /* mirror state changed */ }
+KoveMirror.start(applicationContext, mediaProjection, ssid, password)
+
+// ... later
+KoveMirror.stop()
+KoveBle.disconnect()
+```
+
+The host app is responsible for obtaining `MediaProjectionManager` consent and for running the
+capture in a foreground service (`connectedDevice|mediaProjection`) as required by Android 14+.
+See `KoveTftService.kt` in the demo app for a complete implementation.
+
+### What you get
+
+| Object | Purpose |
+|---|---|
+| `KoveBle` | scan/connect, GATT notifications, JSON commands, polling, telemetry state |
+| `KoveProtocol` | parses Kove JSON frames and decodes odometer/trip/firmware/TUC |
+| `KoveWifi` | `WifiNetworkSpecifier` local-only link to `CQKY_…` (cellular default stays intact) |
+| `KoveMirror` | TCP servers `17818/15456/15457`, OEM control handshake, H.264 encoder |
+| `KoveQr` | SoftAP QR parser |
+| `LogStore` | in-memory console + JSONL file logs |
+| `KoveRemote` | optional HTTP telemetry/log sink (off unless configured) |
+
+---
+
+## Protocol notes
+
+See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the protocol details verified on a 525X
+(BLE frames, telemetry items, 17818 control bootstrap, H.264 video handshake, projection trigger).
+
+## Limitations
+
+- Built for the Kove 525X TFT; other Kove models / firmware generations may differ.
+- The TFT is not a touch screen — you interact with the mirrored phone UI on the phone itself.
+- Mirroring requires the dashboard Wi-Fi AP and the `UP` long-press trigger.
+- Focused on diagnostics and screen mirroring; it does not modify the odometer or bypass activation.
+- The optional HTTP sink is a simple example endpoint and is not hardened for public internet exposure.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).
