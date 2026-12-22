@@ -21,8 +21,8 @@ android {
         applicationId = "com.benzos.kovetft"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.7.0"
+        versionCode = 17
+        versionName = "0.7.1"
         buildConfigField("String", "KOVE_INGEST_URL", q(ingestUrl))
         buildConfigField("String", "KOVE_INGEST_KEY", q(ingestKey))
     }

@@ -143,6 +143,7 @@ private fun KoveTftApp() {
     var ssid by rememberSaveable { mutableStateOf(prefs.getString("wifi_ssid", "") ?: "") }
     var pass by remember { mutableStateOf(prefs.getString("wifi_pass", "") ?: "") }
     var pendingMirror by remember { mutableStateOf(false) }
+    var pendingNavDest by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var showQr by remember { mutableStateOf(false) }
     var autoTried by rememberSaveable { mutableStateOf(false) }
     val view = LocalView.current
@@ -220,11 +221,22 @@ private fun KoveTftApp() {
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
         } else true
-        if (pendingMirror) {
+        val navPending = pendingNavDest
+        if (navPending != null) {
+            pendingNavDest = null
+            if (KoveWifi.hasPermissions(ctx) && bleOk && KoveBle.hasScanPermissions(ctx) && KoveBle.connected && ssid.isNotBlank()) {
+                KoveMirror.lastError = ""
+                KoveTftService.startNav(ctx, navPending.first, navPending.second, ssid.trim(), pass)
+            } else {
+                KoveMirror.lastError = "Permission denied — nearby Wi-Fi / Bluetooth required"
+                LogStore.add("ERR", "TFT NAV: Wi-Fi/Bluetooth permission denied")
+            }
+        } else if (pendingMirror) {
             pendingMirror = false
             if (KoveWifi.hasPermissions(ctx) && bleOk && KoveBle.connected && ssid.isNotBlank()) {
                 captureLauncher.launch(mpm.createScreenCaptureIntent())
             } else {
+                KoveMirror.lastError = "Wi-Fi permission denied — nearby Wi-Fi requires permission"
                 LogStore.add("ERR", "Wi-Fi permission denied — local-only Wi-Fi requires Nearby Wi-Fi/Location")
             }
         } else if (bleOk && KoveBle.hasScanPermissions(ctx)) {
@@ -271,6 +283,28 @@ private fun KoveTftApp() {
         }
         captureLauncher.launch(mpm.createScreenCaptureIntent())
     }
+    fun startNavFrom(lat: Double, lon: Double) {
+        if (!KoveBle.connected) {
+            KoveBle.status = "First connect Kove BLE"
+            KoveMirror.lastError = "Connect to the bike first"
+            LogStore.add("ERR", "TFT NAV: BLE not connected")
+            return
+        }
+        prefs.edit().putString("wifi_ssid", ssid.trim()).putString("wifi_pass", pass).apply()
+        if (ssid.isBlank()) {
+            KoveMirror.lastError = "Wi-Fi SSID is empty — scan QR in Mirror"
+            LogStore.add("ERR", "TFT NAV: Wi-Fi SSID is empty")
+            return
+        }
+        if (!KoveWifi.hasPermissions(ctx) || !KoveBle.hasScanPermissions(ctx)) {
+            pendingNavDest = lat to lon
+            permLauncher.launch(neededPerms())
+            return
+        }
+        KoveMirror.lastError = ""
+        LogStore.add("MIRROR", "TFT NAV requested from map dest=$lat,$lon")
+        KoveTftService.startNav(ctx, lat, lon, ssid.trim(), pass)
+    }
 
     var tab by rememberSaveable { mutableStateOf("ride") }
 
@@ -306,10 +340,7 @@ private fun KoveTftApp() {
                 onStopScan = { KoveBle.stopScan() },
                 onConnect = { connectTo(it) },
                 onConnectLast = { askThen { if (KoveBle.connectLast()) KoveTftService.start(ctx) } },
-                onStartNav = { lat, lon ->
-                    LogStore.add("MIRROR", "TFT NAV requested from map dest=$lat,$lon")
-                    KoveTftService.startNav(ctx, lat, lon, ssid.trim(), pass)
-                },
+                onStartNav = { lat, lon -> startNavFrom(lat, lon) },
                 onStopNav = { KoveTftService.stopMirror(ctx) },
                 onOpenTab = { tab = it },
                 onToggleDay = { K.day = !K.day; prefs.edit().putBoolean("day_mode", K.day).apply() },
@@ -1672,11 +1703,11 @@ private fun MapHomeScreen(
                     if (!connected) {
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            KoveChip(if (scanning) "Stop" else "Scan", selected = true, modifier = Modifier.weight(1f)) {
+                            KoveChip(if (scanning) "Stop scan" else "Find bike", selected = true, modifier = Modifier.weight(1f)) {
                                 if (scanning) onStopScan() else onScan()
                             }
                             if (KoveBle.lastDeviceAddress.isNotBlank() && !scanning) {
-                                KoveChip("Last", selected = false, modifier = Modifier.weight(1f)) { onConnectLast() }
+                                KoveChip("Connect last", selected = false, modifier = Modifier.weight(1f)) { onConnectLast() }
                             }
                         }
                         if (KoveBle.scanResults.isNotEmpty()) {
@@ -1708,7 +1739,7 @@ private fun MapHomeScreen(
         }
 
         // ── bottom overlay: native English search + Send to TFT ──
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp)) {
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding().padding(10.dp)) {
             if (results.isNotEmpty()) {
                 Surface(color = K.panel, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line)) {
                     Column(Modifier.padding(6.dp)) {
@@ -1768,19 +1799,47 @@ private fun MapHomeScreen(
                         KoveButton(
                             Lang.t("ნავიგაციის გადატანა TFT-ზე", "Send navigation to TFT"),
                             Modifier.fillMaxWidth(),
-                            enabled = connected && ssid.isNotBlank() && selected != null,
+                            enabled = connected && ssid.isNotBlank(),
                             primary = true,
-                        ) { selected?.let { onStartNav(it.second, it.third) } }
-                        if (!connected || ssid.isBlank() || selected == null) {
+                        ) {
+                            val sel = selected
+                            if (sel != null) {
+                                onStartNav(sel.second, sel.third)
+                            } else {
+                                val w = web
+                                if (w == null) {
+                                    error = "Map is still loading"
+                                } else {
+                                    w.evaluateJavascript(
+                                        "(function(){try{var d=window.__navDest;return d?(d.lat+','+d.lon+'|'+(d.name||'')):''}catch(e){return ''}})()"
+                                    ) { raw ->
+                                        val str = try {
+                                            org.json.JSONTokener(raw).nextValue() as? String ?: ""
+                                        } catch (e: Exception) { "" }
+                                        val p = str.split("|", limit = 2)
+                                        val ll = p.getOrNull(0)?.split(",") ?: emptyList()
+                                        val la = ll.getOrNull(0)?.toDoubleOrNull()
+                                        val lo = ll.getOrNull(1)?.toDoubleOrNull()
+                                        if (la != null && lo != null) {
+                                            error = ""
+                                            onStartNav(la, lo)
+                                        } else {
+                                            error = Lang.t("აირჩიე დანიშნულება რუკაზე ან ძებნით.", "Pick a destination on the map or search.")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (!connected || ssid.isBlank()) {
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                when {
-                                    !connected -> Lang.t("ჯერ დაუკავშირდი მოტოს.", "Connect to the bike first.")
-                                    ssid.isBlank() -> Lang.t("Wi-Fi SSID ცარიელია — Mirror-ში QR-ით შეავსე.", "Wi-Fi SSID is empty — scan QR in Mirror.")
-                                    else -> Lang.t("აირჩიე დანიშნულება რუკიდან ან ძებნით.", "Pick a destination on the map or search.")
-                                },
+                                if (!connected) Lang.t("ჯერ დაუკავშირდი მოტოს.", "Connect to the bike first.")
+                                else Lang.t("Wi-Fi SSID ცარიელია — Mirror-ში QR-ით შეავსე.", "Wi-Fi SSID is empty — scan QR in Mirror."),
                                 color = K.muted, fontSize = 11.sp,
                             )
+                        } else if (KoveMirror.lastError.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("⚠ ${KoveMirror.lastError}", color = K.red, fontSize = 11.sp, maxLines = 2)
                         }
                     }
                 }
