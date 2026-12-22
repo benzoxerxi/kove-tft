@@ -79,10 +79,11 @@ KOVE_KEYSTORE_PASSWORD=… KOVE_KEY_ALIAS=… KOVE_KEY_PASSWORD=… \
 
 ### Interface
 
-The demo app uses a dark "night binnacle" cockpit design with a daylight/parchment theme
-for direct sun, four top-level destinations (Ride, Mirror, Console, Info), a hero speed
-readout with a sweep rail, telltale status lamps, and larger touch targets. All existing
-diagnostics, QR pairing, mirroring and log tools are kept.
+The home screen is a full-screen map (maps.benzos.uk in `minimal=1&lang=en&voice=0` mode)
+with compact overlays for bike connection, native English destination search, and the
+"Send navigation to TFT" action. The remaining tools (Mirror, Console, Info, daylight theme,
+language) live behind the MENU button. The map's category chips are removed from the maps
+project; navigation voices are disabled for the embedded map via `voice=0`.
 
 ## Use `:core` in your own app
 

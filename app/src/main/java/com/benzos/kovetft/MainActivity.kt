@@ -276,30 +276,6 @@ private fun KoveTftApp() {
 
     val content: @Composable () -> Unit = {
         when (tab) {
-            "ride" -> RideScreen(
-                ssid = ssid,
-                pass = pass,
-                onScan = { startScan() },
-                onStopScan = { KoveBle.stopScan() },
-                onConnect = { connectTo(it) },
-                onConnectLast = { askThen { if (KoveBle.connectLast()) KoveTftService.start(ctx) } },
-                onOpenMirror = { tab = "mirror" },
-                onOpenNav = { tab = "nav" },
-                onStartMirror = { startMirror() },
-                onStopMirror = { KoveTftService.stopMirror(ctx) },
-                onStartNav = { lat, lon ->
-                    LogStore.add("MIRROR", "TFT NAV requested from map dest=$lat,$lon")
-                    KoveTftService.startNav(ctx, lat, lon, ssid.trim(), pass)
-                },
-            )
-            "nav" -> NavScreen(
-                ssid = ssid,
-                pass = pass,
-                onStartNav = { lat, lon ->
-                    LogStore.add("MIRROR", "TFT NAV requested dest=$lat,$lon")
-                    KoveTftService.startNav(ctx, lat, lon, ssid.trim(), pass)
-                },
-            )
             "mirror" -> MirrorScreen(
                 ssid = ssid, pass = pass,
                 onSsid = { ssid = it }, onPass = { pass = it },
@@ -322,21 +298,23 @@ private fun KoveTftApp() {
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(K.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        val wide = maxWidth >= 700.dp
-        if (wide) {
-            Row(Modifier.fillMaxSize()) {
-                NavRail(current = tab, onSelect = { tab = it })
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    TopBar(
-                        keepOn = keepOn,
-                        onToggleKeepOn = { keepOn = !keepOn },
-                        onToggleDay = { K.day = !K.day; prefs.edit().putBoolean("day_mode", K.day).apply() },
-                        onToggleLang = { Lang.ka = !Lang.ka; prefs.edit().putBoolean("lang_ka_v2", Lang.ka).apply() },
-                        onMirrorClick = { tab = "mirror" },
-                    )
-                    Box(Modifier.weight(1f).fillMaxWidth()) { content() }
-                }
-            }
+        if (tab == "ride") {
+            MapHomeScreen(
+                ssid = ssid,
+                pass = pass,
+                onScan = { startScan() },
+                onStopScan = { KoveBle.stopScan() },
+                onConnect = { connectTo(it) },
+                onConnectLast = { askThen { if (KoveBle.connectLast()) KoveTftService.start(ctx) } },
+                onStartNav = { lat, lon ->
+                    LogStore.add("MIRROR", "TFT NAV requested from map dest=$lat,$lon")
+                    KoveTftService.startNav(ctx, lat, lon, ssid.trim(), pass)
+                },
+                onStopNav = { KoveTftService.stopMirror(ctx) },
+                onOpenTab = { tab = it },
+                onToggleDay = { K.day = !K.day; prefs.edit().putBoolean("day_mode", K.day).apply() },
+                onToggleLang = { Lang.ka = !Lang.ka; prefs.edit().putBoolean("lang_ka_v2", Lang.ka).apply() },
+            )
         } else {
             Column(Modifier.fillMaxSize()) {
                 TopBar(
@@ -345,14 +323,13 @@ private fun KoveTftApp() {
                     onToggleDay = { K.day = !K.day; prefs.edit().putBoolean("day_mode", K.day).apply() },
                     onToggleLang = { Lang.ka = !Lang.ka; prefs.edit().putBoolean("lang_ka_v2", Lang.ka).apply() },
                     onMirrorClick = { tab = "mirror" },
+                    onMap = { tab = "ride" },
                 )
                 Box(Modifier.weight(1f).fillMaxWidth()) { content() }
-                BottomNav(current = tab, onSelect = { tab = it })
             }
         }
     }
 }
-
 
 private val Sans = FontFamily.SansSerif
 private val Mono = FontFamily.Monospace
@@ -403,6 +380,7 @@ private fun TopBar(
     onToggleDay: () -> Unit,
     onToggleLang: () -> Unit,
     onMirrorClick: () -> Unit,
+    onMap: (() -> Unit)? = null,
 ) {
     val connected = KoveBle.connected
     val busy = KoveBle.connecting || KoveBle.scanning
@@ -412,9 +390,13 @@ private fun TopBar(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onMap != null) {
+                TopChip(Lang.t("რუკა", "MAP"), active = false, onClick = onMap)
+                Spacer(Modifier.width(6.dp))
+            }
             Column(Modifier.weight(1f)) {
-                Text("KOVE TFT", color = K.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp)
-                Text(
+                Text("KOVE TFT", color = K.text, fontSize = if (onMap != null) 16.sp else 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp, maxLines = 1)
+                if (onMap == null) Text(
                     Lang.t("525X · დიაგნოსტიკა და მირორინგი", "525X · diagnostics & mirroring"),
                     color = K.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -1525,5 +1507,303 @@ private fun NavScreen(
             }
         }
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun MapHomeScreen(
+    ssid: String,
+    pass: String,
+    onScan: () -> Unit,
+    onStopScan: () -> Unit,
+    onConnect: (BluetoothDevice) -> Unit,
+    onConnectLast: () -> Unit,
+    onStartNav: (Double, Double) -> Unit,
+    onStopNav: () -> Unit,
+    onOpenTab: (String) -> Unit,
+    onToggleDay: () -> Unit,
+    onToggleLang: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    var web by remember { mutableStateOf<WebView?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<Triple<String, Double, Double>>>(emptyList()) }
+    var selected by remember { mutableStateOf<Triple<String, Double, Double>?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var showMenu by remember { mutableStateOf(false) }
+    val connected = KoveBle.connected
+    val scanning = KoveBle.scanning
+    val active = KoveMirror.active
+    val navActive = active && KoveMirror.navMode
+    val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    fun choose(r: Triple<String, Double, Double>) {
+        selected = r
+        query = r.first
+        results = emptyList()
+        web?.evaluateJavascript(
+            "try{var la=${r.second},lo=${r.third},nm=${org.json.JSONObject.quote(r.first)};window.__navDest={lat:la,lon:lo,name:nm};if(typeof setDestination==='function'){setDestination(la,lo,nm);}}catch(e){}",
+            null,
+        )
+    }
+
+    fun search() {
+        val q = query.trim()
+        if (q.isBlank()) return
+        error = ""
+        val coord = Regex("^-?\\d+(?:\\.\\d+)?\\s*,\\s*-?\\d+(?:\\.\\d+)?$")
+        if (coord.matches(q)) {
+            val pr = q.split(",")
+            val la = pr[0].trim().toDoubleOrNull()
+            val lo = pr[1].trim().toDoubleOrNull()
+            if (la != null && lo != null) {
+                choose(Triple("$la, $lo", la, lo))
+                return
+            }
+        }
+        searching = true
+        results = emptyList()
+        Thread {
+            try {
+                val enc = java.net.URLEncoder.encode(q, "UTF-8")
+                val url = java.net.URL("https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=en&q=$enc")
+                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 8000; readTimeout = 8000
+                    setRequestProperty("User-Agent", "KoveTFT/0.6")
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val arr = org.json.JSONArray(body)
+                val list = ArrayList<Triple<String, Double, Double>>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val name = o.optString("display_name", "")
+                    val la = o.optString("lat", "").toDoubleOrNull() ?: continue
+                    val lo = o.optString("lon", "").toDoubleOrNull() ?: continue
+                    if (name.isNotBlank()) list.add(Triple(name, la, lo))
+                }
+                main.post {
+                    results = list
+                    searching = false
+                    if (list.isEmpty()) error = "No place found"
+                }
+            } catch (e: Exception) {
+                main.post {
+                    searching = false
+                    error = "${e.javaClass.simpleName}: ${e.message ?: "search failed"}"
+                }
+            }
+        }.start()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try { web?.destroy() } catch (_: Exception) { }
+            web = null
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(K.bg)) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { c ->
+                WebView(c).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        setGeolocationEnabled(true)
+                        mediaPlaybackRequiresUserGesture = false
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            LogStore.add("NAV", "map home loaded")
+                        }
+                        override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
+                            LogStore.add("NAV", "map home load error $errorCode: ${description ?: ""}")
+                        }
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
+                            callback?.invoke(origin, true, false)
+                        }
+                    }
+                    loadUrl("https://maps.benzos.uk/?app=1&cut=0&minimal=1&lang=en&voice=0")
+                    web = this
+                }
+            },
+        )
+
+        // ── connection + menu overlays on top of the map ──
+        Row(
+            Modifier.align(Alignment.TopStart).fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                color = K.panel.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, K.line),
+                modifier = Modifier.weight(1f),
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).background(if (connected) K.green else if (scanning || KoveBle.connecting) K.accent else K.muted, RoundedCornerShape(50)))
+                        Spacer(Modifier.width(7.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (connected) KoveBle.deviceName.ifBlank { "Kove TFT" } else KoveBle.status,
+                                color = K.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            if (connected) Text("${KoveBle.speed} km/h · range ${if (KoveBle.enduranceKm >= 0) "${KoveBle.enduranceKm} km" else "—"}", color = K.muted, fontSize = 11.sp)
+                        }
+                        if (connected) {
+                            KoveChip("Disconnect", selected = false) {
+                                KoveBle.disconnect()
+                                KoveTftService.stop(ctx)
+                            }
+                        }
+                    }
+                    if (!connected) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            KoveChip(if (scanning) "Stop" else "Scan", selected = true, modifier = Modifier.weight(1f)) {
+                                if (scanning) onStopScan() else onScan()
+                            }
+                            if (KoveBle.lastDeviceAddress.isNotBlank() && !scanning) {
+                                KoveChip("Last", selected = false, modifier = Modifier.weight(1f)) { onConnectLast() }
+                            }
+                        }
+                        if (KoveBle.scanResults.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            KoveBle.scanResults.take(5).forEach { r ->
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onConnect(r.device) }.padding(vertical = 6.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(r.name, color = K.text, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (r.isKove) "KOVE" else "Connect", color = K.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        KoveBle.lastError.takeIf { it.isNotBlank() }?.let {
+                            Spacer(Modifier.height(4.dp))
+                            Text("⚠ $it", color = K.red, fontSize = 11.sp, maxLines = 2)
+                        }
+                    }
+                }
+            }
+            Box(
+                Modifier.height(44.dp).clip(RoundedCornerShape(12.dp)).background(K.panel.copy(alpha = 0.94f))
+                    .border(1.dp, K.line, RoundedCornerShape(12.dp)).clickable { showMenu = true }.padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(Lang.t("მენიუ", "MENU"), color = K.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // ── bottom overlay: native English search + Send to TFT ──
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp)) {
+            if (results.isNotEmpty()) {
+                Surface(color = K.panel, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line)) {
+                    Column(Modifier.padding(6.dp)) {
+                        results.take(4).forEach { r ->
+                            Column(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { choose(r) }.padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Text(r.first, color = K.text, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(String.format(Locale.US, "%.5f, %.5f", r.second, r.third), color = K.muted, fontSize = 10.sp, fontFamily = Mono)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            Surface(color = K.panel.copy(alpha = 0.96f), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, K.line)) {
+                Column(Modifier.padding(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it; if (selected != null && it != selected!!.first) selected = null },
+                            placeholder = { Text(Lang.t("ადგილის ძებნა ან lat,lon", "Search destination or lat,lon"), color = K.dim, fontSize = 13.sp) },
+                            textStyle = TextStyle(color = K.text, fontSize = 14.sp, fontFamily = Sans),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).height(52.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = K.accent, unfocusedBorderColor = K.line,
+                                focusedContainerColor = K.panel2, unfocusedContainerColor = K.panel2,
+                                cursorColor = K.accent,
+                            ),
+                        )
+                        KoveChip(if (searching) "…" else "Go", selected = false, enabled = query.isNotBlank() && !searching) { search() }
+                    }
+                    if (error.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("⚠ $error", color = K.red, fontSize = 11.sp)
+                    }
+                    selected?.let { s ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(s.first, color = K.text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (active) {
+                        KoveButton(
+                            if (navActive) Lang.t("TFT ნავიგაციის გაჩერება", "Stop TFT navigation") else Lang.t("მირორინგის გაჩერება", "Stop TFT mirror"),
+                            Modifier.fillMaxWidth(), primary = false, danger = true, onClick = onStopNav,
+                        )
+                        if (navActive) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                Lang.t("ტელეფონი შეგიძლია ჩაკეტო — TFT აგრძელებს.", "You can lock the phone — the TFT keeps running."),
+                                color = K.accent, fontSize = 11.sp,
+                            )
+                        }
+                    } else {
+                        KoveButton(
+                            Lang.t("ნავიგაციის გადატანა TFT-ზე", "Send navigation to TFT"),
+                            Modifier.fillMaxWidth(),
+                            enabled = connected && ssid.isNotBlank() && selected != null,
+                            primary = true,
+                        ) { selected?.let { onStartNav(it.second, it.third) } }
+                        if (!connected || ssid.isBlank() || selected == null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                when {
+                                    !connected -> Lang.t("ჯერ დაუკავშირდი მოტოს.", "Connect to the bike first.")
+                                    ssid.isBlank() -> Lang.t("Wi-Fi SSID ცარიელია — Mirror-ში QR-ით შეავსე.", "Wi-Fi SSID is empty — scan QR in Mirror.")
+                                    else -> Lang.t("აირჩიე დანიშნულება რუკიდან ან ძებნით.", "Pick a destination on the map or search.")
+                                },
+                                color = K.muted, fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showMenu) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)).clickable { showMenu = false })
+            Surface(
+                color = K.panel, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, K.line),
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(Lang.t("მენიუ", "Menu"), color = K.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    KoveButton(Lang.t("მირორინგი", "Mirror"), Modifier.fillMaxWidth(), primary = false) { showMenu = false; onOpenTab("mirror") }
+                    KoveButton("Console", Modifier.fillMaxWidth(), primary = false) { showMenu = false; onOpenTab("console") }
+                    KoveButton("Info", Modifier.fillMaxWidth(), primary = false) { showMenu = false; onOpenTab("info") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KoveChip(if (K.day) "Night" else "Day", selected = false, modifier = Modifier.weight(1f)) { onToggleDay() }
+                        KoveChip(if (Lang.ka) "English" else "ქართული", selected = false, modifier = Modifier.weight(1f)) { onToggleLang() }
+                    }
+                }
+            }
+        }
     }
 }
