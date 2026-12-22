@@ -43,6 +43,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.viewinterop.AndroidView
+import android.webkit.GeolocationPermissions
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -272,13 +277,20 @@ private fun KoveTftApp() {
     val content: @Composable () -> Unit = {
         when (tab) {
             "ride" -> RideScreen(
+                ssid = ssid,
+                pass = pass,
                 onScan = { startScan() },
                 onStopScan = { KoveBle.stopScan() },
                 onConnect = { connectTo(it) },
                 onConnectLast = { askThen { if (KoveBle.connectLast()) KoveTftService.start(ctx) } },
                 onOpenMirror = { tab = "mirror" },
+                onOpenNav = { tab = "nav" },
                 onStartMirror = { startMirror() },
                 onStopMirror = { KoveTftService.stopMirror(ctx) },
+                onStartNav = { lat, lon ->
+                    LogStore.add("MIRROR", "TFT NAV requested from map dest=$lat,$lon")
+                    KoveTftService.startNav(ctx, lat, lon, ssid.trim(), pass)
+                },
             )
             "nav" -> NavScreen(
                 ssid = ssid,
@@ -610,13 +622,17 @@ private fun KoveField(
 
 @Composable
 private fun RideScreen(
+    ssid: String,
+    pass: String,
     onScan: () -> Unit,
     onStopScan: () -> Unit,
     onConnect: (BluetoothDevice) -> Unit,
     onConnectLast: () -> Unit,
     onOpenMirror: () -> Unit,
+    onOpenNav: () -> Unit,
     onStartMirror: () -> Unit,
     onStopMirror: () -> Unit,
+    onStartNav: (Double, Double) -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)
@@ -625,11 +641,120 @@ private fun RideScreen(
             onScan = onScan, onStopScan = onStopScan,
             onConnect = onConnect, onConnectLast = onConnectLast,
         )
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(18.dp))
+        EmbeddedMapCard(onOpenNav = onOpenNav, onStartNav = onStartNav)
+        Spacer(Modifier.height(20.dp))
         TelemetryHero()
         Spacer(Modifier.height(20.dp))
         MirrorQuickCard(onOpenMirror = onOpenMirror, onStartMirror = onStartMirror, onStopMirror = onStopMirror)
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun EmbeddedMapCard(
+    onOpenNav: () -> Unit,
+    onStartNav: (Double, Double) -> Unit,
+) {
+    val ctx = LocalContext.current
+    var web by remember { mutableStateOf<WebView?>(null) }
+    val active = KoveMirror.active && KoveMirror.navMode
+    val connected = KoveBle.connected
+    fun readDestAndStart() {
+        val wv = web
+        if (wv == null) {
+            Toast.makeText(ctx, Lang.t("რუკა ჯერ არ ჩატვირთულა", "Map is still loading"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val js = "(function(){try{var d=window.__navDest;return d?JSON.stringify({lat:d.lat,lon:d.lon}):'';}catch(e){return '';}})()"
+        wv.evaluateJavascript(js) { raw ->
+            var started = false
+            try {
+                val decoded = org.json.JSONTokener(raw ?: "").nextValue()
+                val s = decoded as? String ?: ""
+                if (s.isNotBlank()) {
+                    val o = org.json.JSONObject(s)
+                    val lat = o.optDouble("lat", Double.NaN)
+                    val lon = o.optDouble("lon", Double.NaN)
+                    if (!lat.isNaN() && !lon.isNaN()) {
+                        onStartNav(lat, lon)
+                        started = true
+                    }
+                }
+            } catch (_: Exception) { }
+            if (!started) {
+                LogStore.add("NAV", "No destination selected on the map")
+                Toast.makeText(ctx, Lang.t("ჯერ აირჩიე დანიშნულება რუკაზე", "Select a destination on the map first"), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            try { web?.destroy() } catch (_: Exception) { }
+            web = null
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        SectionHeader(Lang.t("რუკა · დანიშნულება", "Map · destination"), trailing = "maps.benzos.uk")
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            color = K.panel, shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, K.line), modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(Modifier.fillMaxWidth().height(310.dp).clip(RoundedCornerShape(16.dp))) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { c ->
+                        WebView(c).apply {
+                            setBackgroundColor(android.graphics.Color.parseColor("#0A0B0C"))
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                setGeolocationEnabled(true)
+                                mediaPlaybackRequiresUserGesture = false
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    LogStore.add("NAV", "embedded map loaded")
+                                }
+                                override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
+                                    LogStore.add("NAV", "map load error $errorCode: ${description ?: ""}")
+                                }
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
+                                    callback?.invoke(origin, true, false)
+                                }
+                            }
+                            loadUrl("https://maps.benzos.uk/?app=1&cut=0")
+                            web = this
+                        }
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (active) {
+                KoveButton(Lang.t("TFT ნავიგაციის გაჩერება", "Stop TFT navigation"), Modifier.weight(1f), primary = false, danger = true, onClick = { KoveTftService.stopMirror(ctx) })
+            } else {
+                KoveButton(Lang.t("რუკიდან TFT ნავიგაცია", "Start TFT nav from map"), Modifier.weight(1f), enabled = connected, primary = true) {
+                    readDestAndStart()
+                }
+            }
+            KoveButton(Lang.t("ძებნა", "Search"), Modifier.weight(0.55f), primary = false, onClick = onOpenNav)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            Lang.t(
+                "მოძებნე ან აირჩიე ადგილი ჩვენს რუკაზე, მერე დააჭირე „რუკიდან TFT ნავიგაცია“. ტელეფონი შემდეგ შეგიძლია ჩაკეტო.",
+                "Search or pick a place on our map, then tap “Start TFT nav from map”. You can lock the phone afterwards.",
+            ),
+            color = K.muted, fontSize = 12.sp, lineHeight = 17.sp,
+        )
     }
 }
 
