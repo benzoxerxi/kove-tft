@@ -150,10 +150,10 @@ object KoveMirror {
 
         val cb = object : MediaProjection.Callback() {
             override fun onStop() {
-                log("MIRROR", "MediaProjection stopped by system/user")
+                log("MIRROR", "MediaProjection stopped by system/user (locking the phone or turning the display off stops Android screen capture)")
                 if (running.get()) {
                     main.post {
-                        state("projection stopped")
+                        state("projection stopped — keep phone unlocked; press START MIRROR again")
                         stopInternal(releaseWifi = true)
                     }
                 }

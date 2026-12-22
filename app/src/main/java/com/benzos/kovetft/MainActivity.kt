@@ -141,8 +141,9 @@ private fun KoveTftApp() {
     var showQr by remember { mutableStateOf(false) }
     var autoTried by rememberSaveable { mutableStateOf(false) }
     val view = LocalView.current
-    DisposableEffect(keepOn) {
-        view.keepScreenOn = keepOn
+    DisposableEffect(keepOn, KoveMirror.active) {
+        // Mirroring needs the display awake; locking the phone always stops MediaProjection.
+        view.keepScreenOn = keepOn || KoveMirror.active
         onDispose { view.keepScreenOn = false }
     }
 
@@ -978,8 +979,8 @@ private fun MirrorScreen(
         Spacer(Modifier.height(12.dp))
         Text(
             Lang.t(
-                "START-ის შემდეგ დაშბორდზე UP ღილაკი დაიჭირე ~2 წამი. FILL საჭიროებს ტელეფონის ჰორიზონტალურ მდგომარეობას.",
-                "After START, hold UP on the dash for ~2 s. FILL requires the phone in landscape.",
+                "START-ის შემდეგ დაშბორდზე UP ღილაკი დაიჭირე ~2 წამი. FILL საჭიროებს ტელეფონის ჰორიზონტალურ მდგომარეობას. ტელეფონი არ უნდა ჩაკეტო — Android კასტს აჩერებს ეკრანის ჩაქრობაზე.",
+                "After START, hold UP on the dash for ~2 s. FILL requires the phone in landscape. Keep the phone unlocked — Android stops screen capture when it locks.",
             ),
             color = K.muted, fontSize = 12.sp, lineHeight = 17.sp,
         )

@@ -13,6 +13,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -24,11 +25,32 @@ import androidx.core.app.ServiceCompat
 class KoveTftService : Service() {
 
     private var lastNotifyAt = 0L
+    private var mirrorWake: PowerManager.WakeLock? = null
+
+    private fun syncWakeLock() {
+        if (KoveMirror.active) {
+            if (mirrorWake == null) {
+                val pm = getSystemService(PowerManager::class.java)
+                @Suppress("DEPRECATION")
+                mirrorWake = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "KoveTFT:mirror").apply {
+                    setReferenceCounted(false)
+                    acquire(4 * 60 * 60 * 1000L)
+                }
+            }
+        } else {
+            try { mirrorWake?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
+            mirrorWake = null
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try { mirrorWake?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
+        mirrorWake = null
+    }
 
     override fun onCreate() {
         super.onCreate()
         KoveBle.init(applicationContext)
-        KoveRemote.configure(BuildConfig.KOVE_INGEST_URL, BuildConfig.KOVE_INGEST_KEY, BuildConfig.VERSION_NAME)
         KoveRemote.start(applicationContext)
         createChannel()
         KoveBle.onUpdate = { updateNotification() }
@@ -81,6 +103,7 @@ class KoveTftService : Service() {
         KoveWifi.release()
         if (KoveBle.onUpdate != null) KoveBle.onUpdate = null
         if (KoveMirror.onUpdate != null) KoveMirror.onUpdate = null
+        releaseWakeLock()
         super.onDestroy()
     }
 
@@ -154,6 +177,7 @@ class KoveTftService : Service() {
     }
 
     private fun updateNotification() {
+        syncWakeLock()
         val now = System.currentTimeMillis()
         if (now - lastNotifyAt < 400L) return
         lastNotifyAt = now
