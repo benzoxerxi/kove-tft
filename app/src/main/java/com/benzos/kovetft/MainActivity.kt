@@ -76,7 +76,7 @@ private object K {
 }
 
 object Lang {
-    var ka by mutableStateOf(true)
+    var ka by mutableStateOf(false)
     fun t(k: String, e: String): String = if (ka) k else e
 }
 
@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("kove_tft", Context.MODE_PRIVATE)
         K.day = prefs.getBoolean("day_mode", false)
-        Lang.ka = prefs.getBoolean("lang_ka", true)
+        Lang.ka = prefs.getBoolean("lang_ka_v2", false)
         KoveBle.init(applicationContext)
         KoveMirror.setFill(prefs.getBoolean("fill_screen", false))
         KoveRemote.configure(BuildConfig.KOVE_INGEST_URL, BuildConfig.KOVE_INGEST_KEY, BuildConfig.VERSION_NAME)
@@ -294,7 +294,7 @@ private fun KoveTftApp() {
                         keepOn = keepOn,
                         onToggleKeepOn = { keepOn = !keepOn },
                         onToggleDay = { K.day = !K.day; prefs.edit().putBoolean("day_mode", K.day).apply() },
-                        onToggleLang = { Lang.ka = !Lang.ka; prefs.edit().putBoolean("lang_ka", Lang.ka).apply() },
+                        onToggleLang = { Lang.ka = !Lang.ka; prefs.edit().putBoolean("lang_ka_v2", Lang.ka).apply() },
                         onMirrorClick = { tab = "mirror" },
                     )
                     Box(Modifier.weight(1f).fillMaxWidth()) { content() }
@@ -306,7 +306,7 @@ private fun KoveTftApp() {
                     keepOn = keepOn,
                     onToggleKeepOn = { keepOn = !keepOn },
                     onToggleDay = { K.day = !K.day; prefs.edit().putBoolean("day_mode", K.day).apply() },
-                    onToggleLang = { Lang.ka = !Lang.ka; prefs.edit().putBoolean("lang_ka", Lang.ka).apply() },
+                    onToggleLang = { Lang.ka = !Lang.ka; prefs.edit().putBoolean("lang_ka_v2", Lang.ka).apply() },
                     onMirrorClick = { tab = "mirror" },
                 )
                 Box(Modifier.weight(1f).fillMaxWidth()) { content() }
