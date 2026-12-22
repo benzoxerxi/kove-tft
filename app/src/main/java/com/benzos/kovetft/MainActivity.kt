@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,6 +51,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -83,6 +87,13 @@ object Lang {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge-to-edge fullscreen: content draws behind system bars; bars stay hidden.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         val prefs = getSharedPreferences("kove_tft", Context.MODE_PRIVATE)
         K.day = prefs.getBoolean("day_mode", false)
         Lang.ka = prefs.getBoolean("lang_ka_v2", false)
@@ -142,17 +153,22 @@ private fun KoveTftApp() {
     }
 
     val activity = ctx as? Activity
-    LaunchedEffect(KoveMirror.active, KoveMirror.fillScreen) {
-        if (activity != null) {
-            val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-            if (KoveMirror.active && KoveMirror.fillScreen) {
-                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-            } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
-            }
-        }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    fun enterFullscreen() {
+        val act = activity ?: return
+        val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
     }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) enterFullscreen()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        enterFullscreen()
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(KoveMirror.active, KoveMirror.fillScreen) { enterFullscreen() }
 
     LaunchedEffect(Unit) {
         if (!autoTried) {
@@ -284,7 +300,7 @@ private fun KoveTftApp() {
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(K.bg)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(K.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         val wide = maxWidth >= 700.dp
         if (wide) {
             Row(Modifier.fillMaxSize()) {
