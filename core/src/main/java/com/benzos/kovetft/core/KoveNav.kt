@@ -89,7 +89,7 @@ class KoveNavPresentation(
             pres.setContentView(wv)
             pres.setOnDismissListener { log("Presentation dismissed") }
             pres.show()
-            val url = String.format(java.util.Locale.US, "https://maps.benzos.uk/?dest=%.6f,%.6f&app=1&cut=0&gpswait=8&minimal=1&lang=en&voice=0", destLat, destLon)
+            val url = String.format(java.util.Locale.US, "https://maps.benzos.uk/?dest=%.6f,%.6f&app=1&cut=0&gpswait=8&minimal=1&lang=en&voice=0&couriers=0&notes=0", destLat, destLon)
             log("loading $url")
             wv.loadUrl(url)
             wv.onResume()

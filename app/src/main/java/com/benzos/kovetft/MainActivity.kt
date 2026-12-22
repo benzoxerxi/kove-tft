@@ -742,7 +742,7 @@ private fun EmbeddedMapCard(
                                     callback?.invoke(origin, true, false)
                                 }
                             }
-                            loadUrl("https://maps.benzos.uk/?app=1&cut=0")
+                            loadUrl("https://maps.benzos.uk/?app=1&cut=0&minimal=1&lang=en&voice=0&couriers=0&notes=0")
                             web = this
                         }
                     },
@@ -1663,7 +1663,7 @@ private fun MapHomeScreen(
                             callback?.invoke(origin, true, false)
                         }
                     }
-                    loadUrl("https://maps.benzos.uk/?app=1&cut=0&minimal=1&lang=en&voice=0")
+                    loadUrl("https://maps.benzos.uk/?app=1&cut=0&minimal=1&lang=en&voice=0&couriers=0&notes=0")
                     web = this
                 }
             },
