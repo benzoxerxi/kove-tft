@@ -8,6 +8,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -102,11 +103,21 @@ object KoveMirror {
     private var videoSocket: Socket? = null
     private var heartbeatSocket: Socket? = null
     private var controlOut: OutputStream? = null
-    private var videoOut: OutputStream? = null
+    @Volatile private var videoOut: OutputStream? = null
     private val controlWriteLock = Any()
     private val videoWriteLock = Any()
     @Volatile private var handshakeDone = false
     @Volatile private var handshakeGen = 0
+    private var activationWarned = false
+    private val handshakeScheduled = AtomicBoolean(false)
+    // Re-pushes the call overlay while a call is not idle (recovers a missed push / reloaded page).
+    private val callReassert = object : Runnable {
+        override fun run() {
+            if (!active || navPresentation == null) return
+            try { navPresentation?.showCall(KoveCall.state, KoveCall.number, KoveCall.name) } catch (_: Exception) { }
+            if (KoveCall.state != "idle" && active && navPresentation != null) main.postDelayed(this, 1500L)
+        }
+    }
 
     // encoder
     private var codec: MediaCodec? = null
@@ -139,6 +150,8 @@ object KoveMirror {
         frames = 0
         lastError = ""
         handshakeDone = false
+        handshakeScheduled.set(false)
+        activationWarned = false
         executor = Executors.newCachedThreadPool()
         controlConnected = false
         videoConnected = false
@@ -197,6 +210,20 @@ object KoveMirror {
         )
     }
 
+    /** Push current call state to the TFT navigation overlay (no-op outside NAV mode). */
+    fun refreshCallOverlay() {
+        // WebView methods must run on the main thread; never let a call-state callback throw into the void.
+        main.removeCallbacks(callReassert)
+        main.post {
+            try {
+                navPresentation?.showCall(KoveCall.state, KoveCall.number, KoveCall.name)
+            } catch (e: Exception) {
+                log("ERR", "call overlay push: ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+        if (KoveCall.state != "idle" && active && navMode) main.postDelayed(callReassert, 1500L)
+    }
+
     /** Start TFT Navigation: our own map rendered in a private virtual display (phone can lock). */
     fun startNav(ctx: Context, ssid: String, password: String, lat: Double, lon: Double) {
         stopInternal(releaseWifi = true)
@@ -212,6 +239,8 @@ object KoveMirror {
         frames = 0
         lastError = ""
         handshakeDone = false
+        handshakeScheduled.set(false)
+        activationWarned = false
         executor = Executors.newCachedThreadPool()
         controlConnected = false
         videoConnected = false
@@ -266,6 +295,7 @@ object KoveMirror {
     }
 
     private fun stopInternal(releaseWifi: Boolean) {
+        main.removeCallbacks(callReassert)
         val wasActive = active || running.get()
         running.set(false)
         active = false
@@ -351,6 +381,8 @@ object KoveMirror {
             controlSocket = s
             controlConnected = true
             handshakeDone = false
+            handshakeScheduled.set(false)
+            activationWarned = false
             handshakeGen++
             val gen = handshakeGen
             notifyUi()
@@ -363,9 +395,9 @@ object KoveMirror {
             val out = s.getOutputStream()
             controlOut = out
             versionSeen = false
-            // Exact OEM ThinkerRide bootstrap (17818): TUC GET, firmware version, device type, link info.
-            writeControlRaw(out, KoveControl.bootstrapInitial("KoveTFT"))
-            log("CTRL", "BOOTSTRAP OEM: TUC GET + fw 01 01 + deviceType 01 17=2 + linkInfo 01 0C(256B)")
+            // Opening query only; the binary handshake is sent 100 ms after the dash's first packet.
+            writeControlRaw(out, listOf(KoveControl.openingQuery()))
+            log("CTRL", "BOOTSTRAP: TUC GET (opening query)")
 
             // Steady 1 Hz control heartbeat (log summary only to keep console readable)
             executor.execute {
@@ -381,12 +413,15 @@ object KoveMirror {
             }
 
             // Fallback if the dash never answers firmware version within 3 s.
-            main.postDelayed({
+            // Socket writes must run off the main thread (NetworkOnMainThreadException).
+            executor.execute {
+                try { Thread.sleep(3000L) } catch (_: InterruptedException) { return@execute }
                 if (running.get() && !s.isClosed && controlSocket == s && !versionSeen) {
                     log("CTRL", "no firmware reply in 3s → fallback queries: product 01 0E, mac 01 11, INSIDENAVI 2/1")
-                    writeControlRaw(out, KoveControl.afterFirmware())
+                    val f = writeControlRaw(out, KoveControl.afterFirmware())
+                    log("CTRL", if (f == 0) "fallback queries sent 4/4" else "ERR fallback queries incomplete ($f/4 failed)")
                 }
-            }, 3000L)
+            }
 
             // Activation hint: ThinkerRide firmware with TUC marker may wait for activated dashboard.
             main.postDelayed({
@@ -403,7 +438,21 @@ object KoveMirror {
                 val n = input.read(tmp)
                 if (n < 0) break
                 if (n <= 0) continue
-                val frames = reader.feed(tmp.copyOf(n))
+                val chunk = tmp.copyOf(n)
+                val isHeartbeat = n >= 6 && chunk[0].toInt() == 0x02 && chunk[1].toInt() == 0x01 &&
+                    chunk[2].toInt() == 0 && chunk[3].toInt() == 0 && chunk[4].toInt() == 0 && chunk[5].toInt() == 0
+                if (!isHeartbeat) log("CTRL", "RX RAW ${n}b ${hex(chunk, 64)}")
+                if (!handshakeDone && handshakeScheduled.compareAndSet(false, true)) {
+                    // Delay 120 ms after the dash's first control packet, on a worker thread — never on main.
+                    executor.execute {
+                        try { Thread.sleep(120L) } catch (_: InterruptedException) { return@execute }
+                        if (running.get() && !s.isClosed && controlSocket == s && !handshakeDone) {
+                            log("CTRL", "first dash packet → handshake in 120ms")
+                            triggerHandshake(out, gen)
+                        }
+                    }
+                }
+                val frames = reader.feed(chunk)
                 for (f in frames) handleControlFrame(f, out)
             }
         } catch (e: Exception) {
@@ -417,21 +466,29 @@ object KoveMirror {
         }
     }
 
-    private fun writeControlRaw(out: OutputStream, packets: List<ByteArray>) {
-        try {
-            synchronized(controlWriteLock) {
-                for (p in packets) out.write(p)
-                out.flush()
+    /** Writes packet-by-packet; returns the number of failed packets (0 = all delivered). */
+    private fun writeControlRaw(out: OutputStream, packets: List<ByteArray>): Int {
+        var failed = 0
+        synchronized(controlWriteLock) {
+            for ((i, p) in packets.withIndex()) {
+                val sz = try { p.size } catch (_: Exception) { -1 }
+                try {
+                    out.write(p)
+                    out.flush()
+                } catch (e: Exception) {
+                    failed++
+                    log("ERR", "CTRL write pkt#$i/${packets.size} (${sz}B) failed: ${e.javaClass.name}: ${e.message}")
+                }
             }
-        } catch (e: Exception) {
-            log("ERR", "CTRL write failed: ${e.message}")
         }
+        return failed
     }
 
     private fun handleControlFrame(f: CtrlFrame, out: OutputStream) {
         if (f.type == 0xEE && f.sub == 0xFD) {
             val text = String(f.payload, StandardCharsets.UTF_8)
             log("CTRL", "RX JSON: $text")
+            KoveMedia.handle(appCtx, text) { log("BTN", it) }
             val m = KoveProtocol.parse(text)
             if (m != null) {
                 KoveProtocol.describe(m)?.let { log("DATA", it) }
@@ -439,6 +496,11 @@ object KoveMirror {
                     m.tuc?.let { if (it.isNotBlank()) tucValue = it }
                     m.tucs?.let { tucsValue = it }
                     log("CTRL", "TUC act=${m.act} tuc=${m.tuc ?: "?"} tucs=${m.tucs ?: "?"}")
+                    val ts = m.tucs
+                    if (ts != null && ts != 1 && !activationWarned) {
+                        activationWarned = true
+                        log("CTRL", "WARN activation not confirmed (tucs=$ts) — if video never connects, open the official ThinkerRide app once to activate this dashboard")
+                    }
                     publishInfo()
                     notifyUi()
                 }
@@ -460,8 +522,18 @@ object KoveMirror {
             if (fw.contains("_TUC=") || fw.contains("TUC=")) {
                 log("CTRL", "version carries TUC marker; embedded=${embedded ?: "?"} tucs=${tucsValue ?: "?"}")
             }
-            log("CTRL", "→ product 01 0E, mac 01 11, INSIDENAVI 2/1")
-            writeControlRaw(out, KoveControl.afterFirmware())
+            if (!handshakeDone) {
+                if (handshakeScheduled.get()) {
+                    log("CTRL", "fw reply before scheduled handshake — letting the 120 ms burst send product/mac/nav queries")
+                    handshakeDone = true
+                } else {
+                    log("CTRL", "→ product 01 0E, mac 01 11, INSIDENAVI 2/1")
+                    val f = writeControlRaw(out, KoveControl.afterFirmware())
+                    if (f > 0) log("ERR", "CTRL post-firmware queries incomplete ($f/4 writes failed)")
+                }
+            } else {
+                log("CTRL", "fw reply after reference handshake — queries already sent")
+            }
             publishInfo()
             notifyUi()
             return
@@ -524,6 +596,7 @@ object KoveMirror {
                 if (b.size < 6 + len + 1) return
                 val payload = String(b, 6, len, StandardCharsets.UTF_8)
                 log("CTRL", "RX framed JSON: $payload")
+                KoveMedia.handle(appCtx, payload) { log("BTN", it) }
                 triggerHandshake(out, gen)
                 consume(buf, 6 + len + 1)
                 continue
@@ -541,6 +614,7 @@ object KoveMirror {
                 if (end < 0) return
                 val js = String(b, 0, end + 1, StandardCharsets.UTF_8)
                 log("CTRL", "RX JSON: $js")
+                KoveMedia.handle(appCtx, js) { log("BTN", it) }
                 triggerHandshake(out, gen)
                 consume(buf, end + 1)
                 continue
@@ -559,28 +633,25 @@ object KoveMirror {
     }
 
     private fun triggerHandshake(out: OutputStream, gen: Int) {
-        if (handshakeDone) return
-        handshakeDone = true
+        synchronized(controlWriteLock) {
+            if (handshakeDone) return
+            handshakeDone = true
+        }
         try {
-            Thread.sleep(80)
-            log("CTRL", "handshake: binary 01 01 / 01 17 / 01 12(name) / 01 0E / 01 11 + INSIDENAVI 2,1")
-            synchronized(controlWriteLock) {
-                out.write(byteArrayOf(0x01, 0x01, 0x00, 0x00, 0x00, 0x00))
-                out.write(byteArrayOf(0x01, 0x17, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x02))
-                out.write(byteArrayOf(0x01, 0x12, 0x00, 0x00, 0x01, 0x00))
-                val name = ByteArray(256)
-                val nb = "KoveTFT".toByteArray(StandardCharsets.UTF_8)
-                System.arraycopy(nb, 0, name, 0, minOf(nb.size, 256))
-                out.write(name)
-                out.write(byteArrayOf(0x01, 0x0E, 0x00, 0x00, 0x00, 0x00))
-                out.write(byteArrayOf(0x01, 0x11, 0x00, 0x00, 0x00, 0x00))
-                out.flush()
+            log("CTRL", "handshake: 01 01 / 01 17=2 / 01 12(256B identity) / 01 0E / 01 11 + INSIDENAVI 2,1")
+            val pkts = KoveControl.bootstrapInitial("rider@kovetft.app")
+            val failed = writeControlRaw(out, pkts)
+            if (failed == 0) {
+                log("CTRL", "handshake OK ${pkts.size}/${pkts.size}")
+            } else {
+                log("ERR", "CTRL handshake incomplete ($failed/${pkts.size} writes failed)")
+                synchronized(controlWriteLock) { handshakeDone = false }
+                handshakeScheduled.set(false)
             }
-            sendFramedJson(out, "{\"msg_id\":27,\"func\":\"INSIDENAVI\",\"query\":2}")
-            sendFramedJson(out, "{\"msg_id\":27,\"func\":\"INSIDENAVI\",\"query\":1}")
-            log("CTRL", "handshake packets sent")
         } catch (e: Exception) {
             log("ERR", "control handshake failed: ${e.message}")
+            synchronized(controlWriteLock) { handshakeDone = false }
+            handshakeScheduled.set(false)
         }
     }
 
@@ -615,8 +686,10 @@ object KoveMirror {
             notifyUi()
             try {
                 val out = s.getOutputStream()
-                videoOut = out
-                sendVideoHeader(out)
+                synchronized(videoWriteLock) {
+                    sendVideoHeader(out)
+                    videoOut = out
+                }
                 requestKeyFrame()
                 // video heartbeat every 2s on 15456
                 executor.execute {
@@ -683,6 +756,26 @@ object KoveMirror {
             notifyUi()
             executor.execute {
                 try {
+                    val input = s.getInputStream()
+                    val tmp = ByteArray(512)
+                    s.soTimeout = 1200
+                    while (running.get() && !s.isClosed) {
+                        val n = try { input.read(tmp) } catch (_: SocketTimeoutException) { continue }
+                        if (n < 0) break
+                        if (n > 0) {
+                            val bytes = tmp.copyOf(n)
+                            val text = String(bytes, StandardCharsets.UTF_8)
+                            log("MIRROR", "HEARTBEAT RX ${n}b ${hex(bytes, 120)}")
+                            if (text.isNotBlank()) {
+                                log("BTN", "heartbeat text: ${text.filter { it.code in 32..126 }.take(200)}")
+                                KoveMedia.handle(appCtx, text) { log("BTN", it) }
+                            }
+                        }
+                    }
+                } catch (_: Exception) { }
+            }
+            executor.execute {
+                try {
                     val out = s.getOutputStream()
                     val hb = byteArrayOf(0x02, 0x01, 0x00, 0x00, 0x00, 0x00)
                     while (running.get() && !s.isClosed) {
@@ -708,11 +801,17 @@ object KoveMirror {
         val proj = projection
         if (!navMode && proj == null) { log("ERR", "startEncoder: projection null"); return }
         main.post {
+            if (!running.get() || codec != null) return@post
             try {
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, W, H).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, W * H * 3)
                     setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        // KEY_FRAME_RATE is only a rate-control hint: the surface feeds ~60 fps unless capped,
+                        // which overruns cheap TFT decoders (call overlay looked seconds late).
+                        setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, 30f)
+                    }
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                     // Baseline + CBR + no B-frames keeps TFT decode latency low.
                     setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
@@ -734,6 +833,7 @@ object KoveMirror {
                         val np = KoveNavPresentation(cctx, surface, W, H, navLat, navLon) { msg -> log("NAV", msg) }
                         if (np.start()) {
                             navPresentation = np
+                            np.showCall(KoveCall.state, KoveCall.number, KoveCall.name)
                             log("MIRROR", "TFT NAV virtual display + WebView started ${W}x${H} → maps.benzos.uk")
                         } else {
                             lastError = "nav presentation failed"
@@ -788,6 +888,7 @@ object KoveMirror {
     private fun drainEncoder(c: MediaCodec) {
         val info = MediaCodec.BufferInfo()
         var frameCount = 0
+        var writeErrors = 0
         try {
             while (running.get()) {
                 val idx = c.dequeueOutputBuffer(info, 20000)
@@ -820,12 +921,20 @@ object KoveMirror {
                             } else {
                                 val out = videoOut
                                 if (out != null) {
-                                    synchronized(videoWriteLock) {
-                                        if (needCsd) {
-                                            csd?.let { out.write(it); out.flush(); needCsd = false; log("VIDEO", "TX SPS/PPS ${it.size}B") }
+                                    try {
+                                        synchronized(videoWriteLock) {
+                                            if (needCsd) {
+                                                csd?.let { out.write(it); out.flush(); needCsd = false; log("VIDEO", "TX SPS/PPS ${it.size}B") }
+                                            }
+                                            out.write(data)
+                                            out.flush()
                                         }
-                                        out.write(data)
-                                        out.flush()
+                                    } catch (e: Exception) {
+                                        // One failed socket write must not kill the whole stream.
+                                        writeErrors++
+                                        if (writeErrors <= 3 || writeErrors % 300 == 0) {
+                                            log("ERR", "video write failed #$writeErrors: ${e.javaClass.simpleName}: ${e.message}")
+                                        }
                                     }
                                     frameCount++
                                     main.post { frames = frameCount }
@@ -860,6 +969,14 @@ object KoveMirror {
         try { fillScaler?.release() } catch (_: Exception) { }
         fillScaler = null
         fillActive = false
+        // Join the drain thread BEFORE releasing codec/surfaces (use-after-release otherwise).
+        val et = encoderThread
+        encoderThread = null
+        if (et != null && et !== Thread.currentThread()) {
+            et.interrupt()
+            try { et.join(1500) } catch (_: InterruptedException) { }
+            if (et.isAlive) log("ERR", "encoder drain thread still alive after 1500 ms join")
+        }
         try { virtualDisplay?.release() } catch (_: Exception) { }
         virtualDisplay = null
         try { codec?.stop() } catch (_: Exception) { }
@@ -869,7 +986,6 @@ object KoveMirror {
         inputSurface = null
         csd = null
         needCsd = true
-        encoderThread = null
     }
 
     private fun hex(b: ByteArray, max: Int): String =

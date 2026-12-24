@@ -90,6 +90,7 @@ object KoveBle {
     private var gatt: BluetoothGatt? = null
     private var writeChar: BluetoothGattCharacteristic? = null
     private var notifyChar: BluetoothGattCharacteristic? = null
+    private var notifyChar2: BluetoothGattCharacteristic? = null
     private var adapter: BluetoothAdapter? = null
     private var scanner: android.bluetooth.le.BluetoothLeScanner? = null
     private val rxBuffer = StringBuilder()
@@ -253,6 +254,7 @@ object KoveBle {
         gatt = null
         writeChar = null
         notifyChar = null
+        notifyChar2 = null
         rxBuffer.setLength(0)
         try {
             gatt = device.connectGatt(ctx, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
@@ -307,6 +309,11 @@ object KoveBle {
 
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(g: BluetoothGatt, gattStatus: Int, newState: Int) {
+            if (g !== gatt) {
+                log("SYS", "stale GATT callback ignored (state=$newState status=$gattStatus)")
+                if (newState == BluetoothProfile.STATE_DISCONNECTED) { try { g.close() } catch (_: Exception) { } }
+                return
+            }
             log("SYS", "GATT state=$newState status=$gattStatus")
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 main.post { status = "Discovering services…"; update() }
@@ -339,6 +346,7 @@ object KoveBle {
 
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(g: BluetoothGatt, discoveryStatus: Int) {
+            if (g !== gatt) return
             log("SYS", "onServicesDiscovered status=$discoveryStatus (${g.services.size} services)")
             if (discoveryStatus != BluetoothGatt.GATT_SUCCESS) {
                 main.post { fail("Service discovery failed ($discoveryStatus)") }
@@ -362,6 +370,7 @@ object KoveBle {
             log("SYS", "Kove service found: chars=$charsDesc")
             writeChar = svc.characteristics.firstOrNull { it.uuid.toString().startsWith("0000ffe1", true) }
             notifyChar = svc.characteristics.firstOrNull { it.uuid.toString().startsWith("0000ffe2", true) }
+            notifyChar2 = svc.characteristics.firstOrNull { it.uuid.toString().startsWith("0000ffe3", true) }
             if (writeChar == null || notifyChar == null) {
                 main.post { fail("Kove FFE1/FFE2 characteristics missing") }
                 try { g.disconnect() } catch (_: Exception) { }
@@ -386,14 +395,41 @@ object KoveBle {
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (g !== gatt) return
             log("SYS", "Descriptor ${descriptor.uuid.toString().take(8)} status=$status")
             if (descriptor.uuid == CCCD) {
-                if (status == BluetoothGatt.GATT_SUCCESS) onReady(g)
-                else main.post { fail("Notification subscribe failed (status=$status)") }
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    if (!connected) {
+                        enableExtraNotify(g)
+                        onReady(g)
+                    } else {
+                        log("SYS", "extra CCCD write ok")
+                    }
+                } else main.post { fail("Notification subscribe failed (status=$status)") }
+            }
+        }
+
+        private fun enableExtraNotify(g: BluetoothGatt) {
+            val ch = notifyChar2 ?: return
+            try {
+                g.setCharacteristicNotification(ch, true)
+                val d = ch.getDescriptor(CCCD)
+                if (d != null) {
+                    @Suppress("DEPRECATION")
+                    d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    @Suppress("DEPRECATION")
+                    val ok = g.writeDescriptor(d)
+                    log("SYS", "Enabling FFE3 notifications (descriptor write=$ok)")
+                } else {
+                    log("SYS", "FFE3 has no CCCD")
+                }
+            } catch (e: Exception) {
+                log("SYS", "FFE3 subscribe failed: ${e.message}")
             }
         }
 
         override fun onMtuChanged(g: BluetoothGatt, newMtu: Int, status: Int) {
+            if (g !== gatt) return
             main.post {
                 mtu = newMtu
                 log("SYS", "MTU=$newMtu status=$status")
@@ -403,12 +439,14 @@ object KoveBle {
 
         @Deprecated("Deprecated in Java")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+            if (g !== gatt) return
             @Suppress("DEPRECATION")
             val v = c.value ?: return
             onNotify(v)
         }
 
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            if (g !== gatt) return
             onNotify(value)
         }
     }
@@ -438,6 +476,7 @@ object KoveBle {
         gatt = null
         writeChar = null
         notifyChar = null
+        notifyChar2 = null
         rxBuffer.setLength(0)
     }
 
@@ -445,6 +484,9 @@ object KoveBle {
     fun disconnect() {
         manualDisconnect = true
         reconnectAttempts = 0
+        writeQueue.clear()
+        writePumpScheduled = false
+        writeRetries = 0
         main.removeCallbacksAndMessages(null)
         log("SYS", "Disconnect requested")
         try { gatt?.disconnect() } catch (_: Exception) { }
@@ -468,6 +510,9 @@ object KoveBle {
         val printable = text.all { it == '\n' || it == '\r' || it == '\t' || it.code in 32..126 }
         if (printable && text.isNotBlank()) {
             LogStore.add("RX", text.trim())
+            if (KoveMedia.parseMusicControlStatus(text) != null) {
+                KoveMedia.handle(appCtx, text) { LogStore.add("BTN", it) }
+            }
             val frames = KoveProtocol.framesFrom(rxBuffer, text)
             for (f in frames) {
                 val m = KoveProtocol.parse(f) ?: continue
@@ -526,14 +571,14 @@ object KoveBle {
     // ───────────────────────── Writes ─────────────────────────
 
     @SuppressLint("MissingPermission")
-    private fun writeNow(json: String) {
+    private fun writeNow(json: String): Boolean {
         val g = gatt
         val w = writeChar
         if (g == null || w == null || !connected) {
             LogStore.add("ERR", "TX skipped (not connected): $json")
-            return
+            return false
         }
-        try {
+        return try {
             val bytes = json.toByteArray(Charsets.UTF_8)
             val ok = if (Build.VERSION.SDK_INT >= 33) {
                 g.writeCharacteristic(w, bytes, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) == BluetoothGatt.GATT_SUCCESS
@@ -546,15 +591,53 @@ object KoveBle {
                 g.writeCharacteristic(w)
             }
             LogStore.add("TX", "$json  → write=$ok")
+            ok
         } catch (e: Exception) {
             LogStore.add("ERR", "TX failed: ${e.javaClass.simpleName}: ${e.message}")
+            false
+        }
+    }
+
+    // GATT allows one outstanding write; back-to-back writes return false and the packet is lost.
+    // All sends go through one paced queue (>=250 ms) with one retry when the stack reports busy.
+    private val writeQueue = ArrayDeque<String>()
+    private var writePumpScheduled = false
+    private var writeRetries = 0
+    private val writePump: Runnable = object : Runnable {
+        override fun run() {
+            writePumpScheduled = false
+            val json = writeQueue.removeFirstOrNull() ?: return
+            val ok = writeNow(json)
+            if (ok) {
+                writeRetries = 0
+            } else if (connected && writeChar != null && writeRetries < 2) {
+                writeRetries++
+                writeQueue.addFirst(json)
+            } else {
+                writeRetries = 0
+                if (connected && writeChar != null) LogStore.add("ERR", "TX dropped after retries: $json")
+            }
+            if (writeQueue.isNotEmpty()) {
+                writePumpScheduled = true
+                main.postDelayed(this, 250L)
+            }
         }
     }
 
     fun sendJson(json: String) {
         val clean = json.trim()
         if (clean.isEmpty()) return
-        main.post { writeNow(clean) }
+        main.post {
+            if (writeQueue.size >= 24) {
+                LogStore.add("ERR", "TX queue full — dropping: $clean")
+            } else {
+                writeQueue.addLast(clean)
+            }
+            if (!writePumpScheduled) {
+                writePumpScheduled = true
+                main.postDelayed(writePump, 0L)
+            }
+        }
     }
 
     private fun sendClock(tag: Int) {
@@ -607,7 +690,7 @@ object KoveBle {
         }
         sendJson("{\"msg_id\":25,\"msg_type\":23,\"msg_source\":2,\"status\":1}")
         sendJson("{\"msg_id\":25,\"msg_type\":21,\"msg_source\":2,\"status\":1}")
-        LogStore.add("SYS", "mirror flags sent (msg_type 23 + 21)")
+        LogStore.add("SYS", "mirror flags queued (msg_type 23 + 21)")
     }
 
     /** Manual one-shot commands from the UI. */

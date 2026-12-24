@@ -9,6 +9,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Looper
+import android.webkit.JavascriptInterface
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -40,6 +45,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -159,7 +165,7 @@ private fun KoveTftApp() {
     val view = LocalView.current
     DisposableEffect(keepOn, KoveMirror.active) {
         // Mirroring needs the display awake; locking the phone always stops MediaProjection.
-        view.keepScreenOn = keepOn || KoveMirror.active
+        view.keepScreenOn = keepOn || (KoveMirror.active && !KoveMirror.navMode)
         onDispose { view.keepScreenOn = false }
     }
 
@@ -179,7 +185,11 @@ private fun KoveTftApp() {
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) enterFullscreen()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                enterFullscreen()
+                // Listener start is one-shot: retry after the user grants call permissions in Settings.
+                if (KoveCall.hasBasePermissions(ctx)) KoveCall.start(ctx)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         enterFullscreen()
@@ -188,6 +198,7 @@ private fun KoveTftApp() {
     LaunchedEffect(KoveMirror.active, KoveMirror.fillScreen) { enterFullscreen() }
 
     LaunchedEffect(Unit) {
+        if (KoveCall.hasBasePermissions(ctx)) KoveCall.start(ctx)
         if (!autoTried) {
             autoTried = true
             if (KoveBle.lastDeviceAddress.isNotBlank() && KoveBle.hasScanPermissions(ctx) &&
@@ -262,6 +273,22 @@ private fun KoveTftApp() {
             KoveBle.status = "Bluetooth permission denied"
             LogStore.add("ERR", "Bluetooth permission denied")
         }
+    }
+
+    val callPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        LogStore.add("CALL", "permissions: ${KoveCall.permissionSummary(ctx)}")
+        if (KoveCall.hasBasePermissions(ctx)) KoveCall.start(ctx)
+        else LogStore.add("ERR", "Call alerts need Phone state + Answer calls permissions")
+    }
+    fun requestCallAlerts() {
+        callPermLauncher.launch(
+            arrayOf(
+                Manifest.permission.READ_PHONE_STATE,
+                Manifest.permission.READ_CALL_LOG,
+                Manifest.permission.READ_CONTACTS,
+                Manifest.permission.ANSWER_PHONE_CALLS,
+            )
+        )
     }
 
     fun askThen(action: () -> Unit) {
@@ -354,6 +381,7 @@ private fun KoveTftApp() {
                 onStopNav = { KoveTftService.stopMirror(ctx) },
                 onOpenTab = { tab = it },
                 onToggleDay = { K.day = !K.day; prefs.edit().putBoolean("day_mode", K.day).apply() },
+                onCallSetup = { requestCallAlerts() },
             )
         } else {
             Column(Modifier.fillMaxSize()) {
@@ -747,7 +775,7 @@ private fun EmbeddedMapCard(
                                     callback?.invoke(origin, true, false)
                                 }
                             }
-                            loadUrl("https://maps.benzos.uk/?app=1&cut=0&minimal=1&lang=en&voice=0&couriers=0&notes=0&theme=dark&chart=binnacle")
+                            loadUrl("https://maps.benzos.uk/?app=1&cut=0")
                             web = this
                         }
                     },
@@ -1546,6 +1574,78 @@ private fun NavScreen(
     }
 }
 
+private fun httpGetText(url: String, timeoutMs: Int = 9000): String {
+    val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+        connectTimeout = timeoutMs
+        readTimeout = timeoutMs
+        setRequestProperty("User-Agent", "KoveTFT/0.8.4 (+https://github.com/benzoxerxi/kove-tft)")
+        setRequestProperty("Accept", "application/json")
+    }
+    return try {
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        if (code !in 200..299) throw RuntimeException("HTTP $code ${body.take(100)}")
+        body
+    } finally {
+        try { conn.disconnect() } catch (_: Exception) { }
+    }
+}
+
+private fun photonSearch(q: String): List<Triple<String, Double, Double>> {
+    val enc = java.net.URLEncoder.encode(q, "UTF-8")
+    val body = httpGetText("https://photon.komoot.io/api/?q=$enc&limit=6&lang=en")
+    val features = org.json.JSONObject(body).optJSONArray("features") ?: return emptyList()
+    val out = ArrayList<Triple<String, Double, Double>>()
+    for (i in 0 until features.length()) {
+        val f = features.optJSONObject(i) ?: continue
+        val pr = f.optJSONObject("properties") ?: continue
+        val name = pr.optString("name").trim()
+        val street = pr.optString("street").trim()
+        val title = name.ifBlank { street }
+        if (title.isBlank()) continue
+        val bits = ArrayList<String>()
+        if (street.isNotBlank() && street != title) bits.add(street)
+        val house = pr.optString("housenumber").trim()
+        if (house.isNotBlank() && bits.isNotEmpty()) bits[0] = "$house ${bits[0]}"
+        listOf("district", "city", "state", "country").forEach { k ->
+            val v = pr.optString(k).trim()
+            if (v.isNotBlank() && v != title && v != street && bits.none { it == v }) bits.add(v)
+        }
+        val full = if (bits.isEmpty()) title else "$title, ${bits.joinToString(", ")}"
+        val c = f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+        if (c.length() < 2) continue
+        val lon = c.optDouble(0, Double.NaN)
+        val lat = c.optDouble(1, Double.NaN)
+        if (lat.isNaN() || lon.isNaN()) continue
+        out.add(Triple(full, lat, lon))
+    }
+    return out
+}
+
+private fun nominatimSearch(q: String): List<Triple<String, Double, Double>> {
+    val enc = java.net.URLEncoder.encode(q, "UTF-8")
+    val body = httpGetText("https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=en&addressdetails=1&countrycodes=ge&q=$enc")
+    val arr = org.json.JSONArray(body)
+    val out = ArrayList<Triple<String, Double, Double>>()
+    for (i in 0 until arr.length()) {
+        val o = arr.getJSONObject(i)
+        val name = o.optString("display_name", "").trim()
+        val lat = o.optString("lat", "").toDoubleOrNull() ?: continue
+        val lon = o.optString("lon", "").toDoubleOrNull() ?: continue
+        if (name.isNotBlank()) out.add(Triple(name, lat, lon))
+    }
+    return out
+}
+
+private fun hasFineLocation(ctx: Context): Boolean =
+    ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+private fun mapHomeUrl(day: Boolean): String {
+    val theme = if (day) "light" else "dark"
+    return "https://maps.benzos.uk/?app=1&cut=0&minimal=1&lang=en&voice=0&couriers=0&notes=0&theme=$theme&chart=binnacle"
+}
+
 @Composable
 private fun MapHomeScreen(
     ssid: String,
@@ -1558,6 +1658,7 @@ private fun MapHomeScreen(
     onStopNav: () -> Unit,
     onOpenTab: (String) -> Unit,
     onToggleDay: () -> Unit,
+    onCallSetup: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val focus = LocalFocusManager.current
@@ -1574,6 +1675,79 @@ private fun MapHomeScreen(
     val active = KoveMirror.active
     val navActive = active && KoveMirror.navMode
     val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val pulse by rememberInfiniteTransition(label = "bikePulse").animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse),
+        label = "bikePulseAlpha",
+    )
+    val prefs = remember { ctx.getSharedPreferences("kove_tft", Context.MODE_PRIVATE) }
+    var preciseLoc by remember { mutableStateOf(hasFineLocation(ctx)) }
+    var lastLoc by remember { mutableStateOf<Location?>(null) }
+    val locPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        preciseLoc = hasFineLocation(ctx)
+        val coarse = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        LogStore.add("NAV", "location permissions: fine=$preciseLoc coarse=$coarse")
+        if (!preciseLoc) error = "Location: choose Precise for street-level map"
+    }
+    fun askPreciseLocation() {
+        locPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+    fun pushNativeFix(w: WebView?, loc: Location?) {
+        if (w == null || loc == null) return
+        val spdKmh = if (loc.hasSpeed()) loc.speed * 3.6 else 0.0
+        val hdg = if (loc.hasBearing()) loc.bearing.toDouble() else 0.0
+        val acc = if (loc.hasAccuracy()) loc.accuracy.toDouble() else 99.0
+        val js = String.format(
+            java.util.Locale.US,
+            "window.__nativeFix && window.__nativeFix(%.7f,%.7f,%.1f,%.1f,%.1f)",
+            loc.latitude, loc.longitude, spdKmh, hdg, acc,
+        )
+        w.evaluateJavascript(js, null)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) preciseLoc = hasFineLocation(ctx)
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(700)
+        if (!hasFineLocation(ctx)) askPreciseLocation()
+    }
+    if (preciseLoc) {
+        DisposableEffect(Unit) {
+            val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val listener = LocationListener { loc ->
+                lastLoc = loc
+                LogStore.add("NAV", String.format(java.util.Locale.US, "native GPS %.5f,%.5f acc=%.0fm", loc.latitude, loc.longitude, loc.accuracy))
+                pushNativeFix(web, loc)
+            }
+            val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            var started = 0
+            providers.forEach { provider ->
+                try {
+                    if (lm.isProviderEnabled(provider)) {
+                        lm.requestLocationUpdates(provider, 1000L, 0f, listener, Looper.getMainLooper())
+                        started++
+                    }
+                } catch (_: Exception) { }
+            }
+            try {
+                val last = providers.mapNotNull { p -> try { lm.getLastKnownLocation(p) } catch (_: Exception) { null } }
+                    .maxByOrNull { it.time }
+                if (last != null) {
+                    lastLoc = last
+                    pushNativeFix(web, last)
+                }
+            } catch (_: Exception) { }
+            LogStore.add("NAV", "native GPS listeners: $started provider(s), precise=$preciseLoc")
+            onDispose { try { lm.removeUpdates(listener) } catch (_: Exception) { } }
+        }
+    }
 
     fun choose(r: Triple<String, Double, Double>) {
         selected = r
@@ -1602,35 +1776,35 @@ private fun MapHomeScreen(
         }
         searching = true
         results = emptyList()
+        error = ""
         Thread {
+            var list: List<Triple<String, Double, Double>> = emptyList()
+            var source = "photon"
+            var fail = ""
             try {
-                val enc = java.net.URLEncoder.encode(q, "UTF-8")
-                val url = java.net.URL("https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=en&q=$enc")
-                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                    connectTimeout = 8000; readTimeout = 8000
-                    setRequestProperty("User-Agent", "KoveTFT/0.7.3")
-                }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-                val arr = org.json.JSONArray(body)
-                val list = ArrayList<Triple<String, Double, Double>>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    val name = o.optString("display_name", "")
-                    val la = o.optString("lat", "").toDoubleOrNull() ?: continue
-                    val lo = o.optString("lon", "").toDoubleOrNull() ?: continue
-                    if (name.isNotBlank()) list.add(Triple(name, la, lo))
-                }
-                main.post {
-                    results = list
-                    searching = false
-                    if (list.isEmpty()) error = "No place found"
-                }
+                list = photonSearch(q)
             } catch (e: Exception) {
-                main.post {
-                    searching = false
-                    error = "${e.javaClass.simpleName}: ${e.message ?: "search failed"}"
+                fail = "${e.javaClass.simpleName}: ${e.message ?: "photon failed"}"
+            }
+            if (list.isEmpty()) {
+                source = "nominatim"
+                try {
+                    list = nominatimSearch(q)
+                } catch (e: Exception) {
+                    fail += " | nominatim ${e.javaClass.simpleName}: ${e.message ?: "failed"}"
                 }
+            }
+            val finalList = list
+            val finalFail = fail
+            main.post {
+                results = finalList
+                searching = false
+                if (finalList.isEmpty()) error = "No place found"
+                LogStore.add(
+                    "NAV",
+                    "search '$q' → ${finalList.size} results via $source" +
+                        if (finalFail.isNotBlank()) " (errors: ${finalFail.take(180)})" else "",
+                )
             }
         }.start()
     }
@@ -1667,6 +1841,10 @@ private fun MapHomeScreen(
         }
     }
 
+    LaunchedEffect(K.day) {
+        web?.loadUrl(mapHomeUrl(K.day))
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             try { web?.destroy() } catch (_: Exception) { }
@@ -1689,8 +1867,15 @@ private fun MapHomeScreen(
                         useWideViewPort = true
                         loadWithOverviewMode = true
                     }
+                    addJavascriptInterface(object {
+                        @JavascriptInterface fun setMode(mode: String) { }
+                        @JavascriptInterface fun setScreenDim(on: Boolean) { }
+                    }, "BenzosNative")
                     webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) { LogStore.add("NAV", "map home loaded") }
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            LogStore.add("NAV", "map home loaded")
+                            pushNativeFix(view, lastLoc)
+                        }
                         override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
                             LogStore.add("NAV", "map home load error $errorCode: ${description ?: ""}")
                         }
@@ -1700,7 +1885,7 @@ private fun MapHomeScreen(
                             callback?.invoke(origin, true, false)
                         }
                     }
-                    loadUrl("https://maps.benzos.uk/?app=1&cut=0&minimal=1&lang=en&voice=0&couriers=0&notes=0&theme=dark&chart=binnacle")
+                    loadUrl(mapHomeUrl(K.day))
                     web = this
                 }
             },
@@ -1712,74 +1897,72 @@ private fun MapHomeScreen(
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(360.dp)
             .background(Brush.verticalGradient(listOf(Color.Transparent, K.bg.copy(alpha = 0.60f), K.bg.copy(alpha = 0.94f)))))
 
-        // ── top instrument capsule + menu ──
-        Row(
-            Modifier.align(Alignment.TopStart).fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // ── top: full-width connect card (offline) → blinking dot (connected); MENU sits below ──
+        Column(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            Surface(
-                color = K.panel.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(22.dp),
-                border = BorderStroke(
-                    1.dp,
-                    when {
-                        connected -> K.green.copy(alpha = 0.34f)
-                        scanning || connecting -> K.accent.copy(alpha = 0.48f)
-                        else -> K.line.copy(alpha = 0.95f)
-                    },
-                ),
-                shadowElevation = 10.dp,
-                modifier = Modifier.weight(1f).animateContentSize(),
-            ) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                            if (connected) Box(Modifier.size(14.dp).background(K.green.copy(alpha = 0.22f), RoundedCornerShape(50)))
-                            Box(
-                                Modifier.size(8.dp).background(
+            if (connected) {
+                Box(Modifier.fillMaxWidth().height(24.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.size(18.dp).background(
+                            K.green.copy(alpha = 0.10f + 0.20f * pulse),
+                            RoundedCornerShape(50),
+                        ),
+                    )
+                    Box(
+                        Modifier.size(8.dp).background(
+                            K.green.copy(alpha = 0.55f + 0.45f * pulse),
+                            RoundedCornerShape(50),
+                        ),
+                    )
+                }
+            } else {
+                Surface(
+                    color = K.panel.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            scanning || connecting -> K.accent.copy(alpha = 0.48f)
+                            else -> K.line.copy(alpha = 0.95f)
+                        },
+                    ),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.fillMaxWidth().animateContentSize(),
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                                Box(
+                                    Modifier.size(8.dp).background(
+                                        if (scanning || connecting) K.accent else K.red.copy(alpha = 0.9f),
+                                        RoundedCornerShape(50),
+                                    ),
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
                                     when {
-                                        connected -> K.green
-                                        scanning || connecting -> K.accent
-                                        else -> K.red.copy(alpha = 0.9f)
+                                        scanning -> "Scanning…"
+                                        connecting -> "Connecting…"
+                                        else -> "TFT Offline"
                                     },
-                                    RoundedCornerShape(50),
-                                ),
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                when {
-                                    connected -> "TFT Connected"
-                                    scanning -> "Scanning…"
-                                    connecting -> "Connecting…"
-                                    else -> "TFT Offline"
-                                },
-                                color = K.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                when {
-                                    connected -> "${KoveBle.speed} km/h · ${if (KoveBle.enduranceKm >= 0) "${KoveBle.enduranceKm} km" else "—"}"
-                                    scanning || connecting -> "Nearby bikes"
-                                    else -> "Tap to connect your bike"
-                                },
-                                color = K.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (scanning || connecting) {
-                            CircularProgressIndicator(Modifier.size(16.dp), color = K.accent, strokeWidth = 1.5.dp)
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        if (connected) {
-                            KoveChip("Disconnect", selected = false, modifier = Modifier.heightIn(min = 44.dp)) {
-                                KoveBle.disconnect()
-                                KoveTftService.stop(ctx)
+                                    color = K.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    when {
+                                        scanning || connecting -> "Nearby bikes"
+                                        else -> "Tap to connect your bike"
+                                    },
+                                    color = K.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (scanning || connecting) {
+                                CircularProgressIndicator(Modifier.size(16.dp), color = K.accent, strokeWidth = 1.5.dp)
                             }
                         }
-                    }
-                    if (!connected) {
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             KoveChip(
@@ -1813,21 +1996,22 @@ private fun MapHomeScreen(
                     }
                 }
             }
-
-            Surface(
-                color = K.panel.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, K.line.copy(alpha = 0.95f)),
-                shadowElevation = 10.dp,
-                modifier = Modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).clickable { showMenu = true },
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 12.dp).fillMaxHeight(),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (!preciseLoc) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = K.panel.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, K.accent.copy(alpha = 0.55f)),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(18.dp)).clickable { askPreciseLocation() },
                 ) {
-                    Icon(Icons.Default.Menu, contentDescription = null, tint = K.text, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("MENU", color = K.text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp)
+                    Row(
+                        Modifier.padding(horizontal = 12.dp).fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Text("Enable Precise location", color = K.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -1938,20 +2122,36 @@ private fun MapHomeScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     if (active) {
-                        MapSendButton(
-                            if (navActive) "On TFT ✓ · Tap to stop" else "Stop TFT mirror",
-                            enabled = true, active = navActive, onClick = onStopNav,
-                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MapSendButton(
+                                if (navActive) "On TFT ✓ · Tap to stop" else "Stop TFT mirror",
+                                enabled = true, active = navActive, onClick = onStopNav,
+                                modifier = Modifier.weight(1f),
+                            )
+                            MapBottomMenuButton { showMenu = true }
+                        }
                         if (navActive) {
                             Spacer(Modifier.height(6.dp))
                             Text("You can lock the phone — the TFT keeps navigating.", color = K.muted, fontSize = 11.sp)
                         }
                     } else {
-                        MapSendButton(
-                            "Send to TFT",
-                            enabled = connected && ssid.isNotBlank(),
-                            active = false, onClick = { sendNav() },
-                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MapSendButton(
+                                "Send to TFT",
+                                enabled = connected && ssid.isNotBlank(),
+                                active = false, onClick = { sendNav() },
+                                modifier = Modifier.weight(1f),
+                            )
+                            MapBottomMenuButton { showMenu = true }
+                        }
                         if (!connected || ssid.isBlank()) {
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -1988,6 +2188,21 @@ private fun MapHomeScreen(
                     MapMenuRow("Mirror", "Wi-Fi screen mirroring & QR") { showMenu = false; onOpenTab("mirror") }
                     MapMenuRow("Console", "BLE & navigation logs") { showMenu = false; onOpenTab("console") }
                     MapMenuRow("Info", "Telemetry & app info") { showMenu = false; onOpenTab("info") }
+                    MapMenuRow(
+                        "Call alerts",
+                        if (KoveCall.hasBasePermissions(ctx)) "Incoming calls on TFT" else "Tap to allow phone & call access",
+                    ) { showMenu = false; onCallSetup() }
+                    MapMenuRow(
+                        if (preciseLoc) "Location: Precise ✓" else "Location: enable Precise",
+                        if (preciseLoc) "GPS is active" else "Needed for street-level map",
+                    ) { showMenu = false; askPreciseLocation() }
+                    if (connected) {
+                        MapMenuRow("Disconnect bike", KoveBle.deviceName.ifBlank { "Connected" }) {
+                            showMenu = false
+                            KoveBle.disconnect()
+                            KoveTftService.stop(ctx)
+                        }
+                    }
                     DividerLine(Modifier.padding(vertical = 4.dp))
                     KoveChip(
                         if (K.day) "Night mode" else "Day mode",
@@ -1997,6 +2212,21 @@ private fun MapHomeScreen(
                     Spacer(Modifier.height(2.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MapBottomMenuButton(onClick: () -> Unit) {
+    Surface(
+        color = K.panel2.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, K.line.copy(alpha = 0.95f)),
+        shadowElevation = 8.dp,
+        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).clickable { onClick() },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Menu, contentDescription = "Menu", tint = K.text, modifier = Modifier.size(22.dp))
         }
     }
 }

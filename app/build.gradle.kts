@@ -21,10 +21,10 @@ android {
         applicationId = "com.benzos.kovetft"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.7.3"
-        buildConfigField("String", "KOVE_INGEST_URL", q(ingestUrl))
-        buildConfigField("String", "KOVE_INGEST_KEY", q(ingestKey))
+        versionCode = 32
+        versionName = "0.9.1"
+        buildConfigField("String", "KOVE_INGEST_URL", q(""))
+        buildConfigField("String", "KOVE_INGEST_KEY", q(""))
     }
 
     signingConfigs {
@@ -40,9 +40,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Debug builds never carry the remote ingest credentials.
+            buildConfigField("String", "KOVE_INGEST_URL", q(""))
+            buildConfigField("String", "KOVE_INGEST_KEY", q(""))
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
+            buildConfigField("String", "KOVE_INGEST_URL", q(ingestUrl))
+            buildConfigField("String", "KOVE_INGEST_KEY", q(ingestKey))
         }
     }
     compileOptions {

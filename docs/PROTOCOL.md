@@ -13,8 +13,12 @@ These notes are not copied from vendor source; fields were observed on the wire.
 - Service: `0000e0ff-3c17-d293-8e48-14fe2e4da212`
   - `0000ffe1-0000-1000-8000-00805f9b34fb` — write (phone → dash)
   - `0000ffe2-0000-1000-8000-00805f9b34fb` — notify/read (dash → phone)
-  - `0000ffe3-…` — present, unused here
+  - `0000ffe3-…` — also notified: subscribed in addition to `ffe2` and logged; any
+    `MUSIC` / button JSON arriving here is routed to the media handler
 - Request MTU 247 and high connection priority after connect.
+- GATT allows one outstanding write at a time: writes are serialised through a queue with
+  >=250 ms pacing (a second back-to-back `writeCharacteristic` returns false and the packet
+  is lost).
 - On the tested 525X, UTF-8 JSON written directly to `ffe1` is accepted (no extra framing).
   Older community notes describe a 104-byte `0xFE seq payload 0xFF` framed variant on some
   units — useful if your firmware ignores raw writes.
@@ -102,16 +106,24 @@ Two frame formats share the socket:
 - **JSON envelope:** `0xEE 0xFD | len:u32 BE | UTF-8 JSON | 0xFF`
 - **Raw JSON** (`{...}`) is also accepted by the dash in our tests.
 
-OEM bootstrap sent immediately after accept:
+Bootstrap (reference ThinkerRide / MOTO-HUB sequence used by `KoveControl`):
 
-1. JSON envelope: `{"msg_id":27,"func":"TUC","act":"GET"}`
-2. Binary `01 01 00 00 00 00` — request firmware version
-3. Binary `01 17 00 00 00 04 00 00 00 02` — device type = phone
-4. Binary `01 0C 00 00 01 00` + 256-byte zero-padded nickname — link info
-5. When firmware reply (`01 02`, ~1030 ASCII bytes) arrives:
-   - `01 0E 00 00 00 00` — product type → reply `01 0F` + 4-byte int (tested: `8`)
-   - `01 11 00 00 00 00` — MAC → reply `01 12` + 32-byte ASCII MAC
+1. On accept send only the opening query (JSON envelope):
+   `{"msg_id":27,"func":"TUC","act":"GET"}`
+2. ~120 ms after the dash's first control packet, send the binary handshake burst:
+   - `01 01 00 00 00 00` — request firmware version
+   - `01 17 00 00 00 04 00 00 00 02` — device type = phone (2)
+   - `01 12 00 00 01 00` + 256-byte zero-padded UTF-8 identity — send link info
+   - `01 0E 00 00 00 00` — request product type
+   - `01 11 00 00 00 00` — request MAC
    - `{"msg_id":27,"func":"INSIDENAVI","query":2}` and `query:1`
+3. Replies: firmware `01 02` (~1 kB ASCII, e.g. `UC=…_SV=2.0.4_TUC=…`), product `01 0F`
+   + 4-byte int (tested: `8`), MAC `01 12` + ASCII MAC.
+   The older 4-packet variant (`01 0C` link-info, no `01 12`) also got version/video
+   replies on a 525X, but handshake/button reports did not arrive with it.
+4. If no firmware reply arrives within 3 s, the client retries product/MAC/INSIDENAVI
+   queries. Writes must run off the main thread (Android throws
+   `NetworkOnMainThreadException` for socket I/O on main).
 
 Steady state: binary heartbeat `02 01 00 00 00 00` (both directions, about 1 Hz; the
 dash echoes it). Heartbeat on 15457 is `02 01 00 00 00 00` every ~450 ms.
@@ -129,8 +141,11 @@ height: u16 BE
 
 Then raw Annex-B H.264 NAL units (`00 00 00 01` start codes) at 30 fps. Resolution is
 derived from the dash profile (tested: 800×480; other presets: 1024×600, 1280×640,
-800×640). `KoveMirror` uses Baseline profile, CBR and 1-second I-frames to keep decoder
-latency low, and sends SPS/PPS before frames after each (re)connect.
+800×640). `KoveMirror` uses Baseline profile, CBR, 1-second I-frames and
+`KEY_MAX_FPS_TO_ENCODER=30` (`KEY_FRAME_RATE` alone is only a hint: a Surface-fed encoder
+otherwise runs at the virtual display's ~60 fps and can overrun the dash decoder), and
+sends SPS/PPS before frames after each (re)connect. Text sent on 15456 is also decoded
+and scanned for `MUSIC` button frames.
 
 **Aspect-ratio fill:** `MediaProjection` letterboxes when the phone aspect differs from the
 TFT. With `KoveMirror.setFill(true)` (phone landscape), the source VirtualDisplay is sized
@@ -159,3 +174,16 @@ bootstrap, and only dialed video after the long-press.
   odometer, inject fake telemetry, or bypass dashboard activation.
 - Do not operate the phone while riding; mount it and set up before moving.
 - No vendor APK, decompiled source, logos or proprietary assets are included in this repo.
+- Call metadata stays on-device unless remote upload is explicitly configured; caller
+  numbers are logged masked and contact names are not written to logs.
+
+## 6. Handlebar / cluster buttons (unverified)
+
+A `MUSIC` control JSON of the form
+`{"func":"MUSIC","act":"control","status":N}` (`0/1` play-pause, `2` previous, `3` next)
+is the reference format for handlebar media keys. The client parses it on every transport
+(17818 control JSON, 15457 heartbeat text, BLE `ffe2`/`ffe3`, 15456 text) and dispatches
+Android media key events; while a call is ringing/active it first hands the status to the
+call handler. **No button frame has been observed on a 525X yet** — the physical cluster is
+ESC / ENT / UP / DOWN (not SET/BACK), so treat these mappings as a hypothesis to verify
+against a live log, not as documented behaviour.

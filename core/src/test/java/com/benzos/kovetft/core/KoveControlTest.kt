@@ -1,7 +1,9 @@
 package com.benzos.kovetft.core
+
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KoveControlTest {
@@ -24,14 +26,25 @@ class KoveControlTest {
         assertEquals(0xFF, p[p.size - 1].toInt() and 0xFF)
     }
 
+
+    @Test fun handshakeWritesCleanlyToStream() {
+        val bos = java.io.ByteArrayOutputStream()
+        KoveControl.bootstrapInitial("rider@kovetft.app").forEach { bos.write(it) }
+        assertTrue(bos.size() > 300)
+    }
+
     @Test fun bootstrapHasOemOrder() {
-        val frames = KoveControl.bootstrapInitial("KoveTFT")
-        assertEquals(4, frames.size)
-        assertEquals(0xEE, frames[0][0].toInt() and 0xFF)
-        assertArrayEquals(byteArrayOf(0x01, 0x01, 0, 0, 0, 0), frames[1])
-        assertEquals(0x17, frames[2][1].toInt() and 0xFF)
-        assertEquals(0x0C, frames[3][1].toInt() and 0xFF)
-        assertEquals(262, frames[3].size)
+        val frames = KoveControl.bootstrapInitial("rider@kovetft.app")
+        assertEquals(7, frames.size)
+        assertArrayEquals(byteArrayOf(0x01, 0x01, 0, 0, 0, 0), frames[0])
+        assertEquals(0x17, frames[1][1].toInt() and 0xFF)
+        assertEquals(0x12, frames[2][1].toInt() and 0xFF)
+        assertEquals(262, frames[2].size)
+        assertEquals(0x0E, frames[3][1].toInt() and 0xFF)
+        assertEquals(0x11, frames[4][1].toInt() and 0xFF)
+        assertEquals(0xEE, frames[5][0].toInt() and 0xFF)
+        assertEquals(0xEE, frames[6][0].toInt() and 0xFF)
+        assertEquals(0xEE, KoveControl.openingQuery()[0].toInt() and 0xFF)
     }
 
     @Test fun readerHandlesFragmentedFirmwareAndJson() {

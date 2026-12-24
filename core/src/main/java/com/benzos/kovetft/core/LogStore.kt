@@ -39,24 +39,29 @@ object LogStore {
         val dir = File(ctx.applicationContext.filesDir, "logs")
         if (!dir.exists()) dir.mkdirs()
         baseDir = dir
-        // load tail of today's log into the console
+        // File I/O stays off the main thread: load the tail of today's log + prune old files on io.
         val f = fileForDay(dayFmt.format(Date()))
-        if (f.exists()) {
-            val lines = try { f.readLines().takeLast(250) } catch (_: Exception) { emptyList() }
-            for (line in lines) {
-                try {
-                    val o = JSONObject(line)
-                    entries.add(LogEntry(o.optLong("ts"), o.optString("dir", "SYS"), o.optString("text")))
-                } catch (_: Exception) {
-                    entries.add(LogEntry(System.currentTimeMillis(), "SYS", line.take(1000)))
+        io.execute {
+            try {
+                if (f.exists()) {
+                    val lines = try { f.readLines().takeLast(250) } catch (_: Exception) { emptyList() }
+                    val loaded = ArrayList<LogEntry>()
+                    for (line in lines) {
+                        try {
+                            val o = JSONObject(line)
+                            loaded.add(LogEntry(o.optLong("ts"), o.optString("dir", "SYS"), o.optString("text")))
+                        } catch (_: Exception) {
+                            loaded.add(LogEntry(System.currentTimeMillis(), "SYS", line.take(1000)))
+                        }
+                    }
+                    main.post { loaded.forEach { if (entries.size < MAX_LINES) entries.add(it) } }
                 }
-            }
+            } catch (_: Exception) { }
+            try {
+                val cutoff = System.currentTimeMillis() - 14L * 24 * 3600 * 1000
+                dir.listFiles()?.filter { it.isFile && it.lastModified() < cutoff }?.forEach { it.delete() }
+            } catch (_: Exception) { }
         }
-        // prune files older than 14 days
-        try {
-            val cutoff = System.currentTimeMillis() - 14L * 24 * 3600 * 1000
-            dir.listFiles()?.filter { it.isFile && it.lastModified() < cutoff }?.forEach { it.delete() }
-        } catch (_: Exception) { }
     }
 
     private fun fileForDay(day: String): File = File(baseDir, "kove-tft-$day.jsonl")

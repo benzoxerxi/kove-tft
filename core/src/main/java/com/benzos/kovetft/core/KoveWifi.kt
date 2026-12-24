@@ -39,6 +39,7 @@ object KoveWifi {
     private var network: Network? = null
     private var onLostCb: (() -> Unit)? = null
     private var onErrorCb: ((String) -> Unit)? = null
+    private var requestGen = 0
 
     fun hasPermissions(ctx: Context): Boolean {
         val nearby = if (Build.VERSION.SDK_INT >= 33) {
@@ -113,10 +114,12 @@ object KoveWifi {
             .setNetworkSpecifier(specifier)
             .build()
 
+        val gen = ++requestGen
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(n: Network) {
                 val ipv4 = ipv4Of(cm.getLinkProperties(n))
                 main.post {
+                    if (gen != requestGen) return@post
                     network = n
                     connected = true
                     ip = ipv4
@@ -132,6 +135,7 @@ object KoveWifi {
 
             override fun onUnavailable() {
                 main.post {
+                    if (gen != requestGen) return@post
                     log("local-only Wi-Fi request unavailable (dashboard did not accept in time)")
                     if (useActiveWifi(app, cm, targetSsid, onReady)) return@post
                     fail("Wi-Fi connection failed — check SSID/password (or bike Wi-Fi).")
@@ -140,6 +144,7 @@ object KoveWifi {
 
             override fun onLost(n: Network) {
                 main.post {
+                    if (gen != requestGen) return@post
                     if (network == n || network == null) {
                         network = null
                         connected = false
@@ -203,6 +208,7 @@ object KoveWifi {
     private fun log(msg: String) = LogStore.add("WIFI", msg)
 
     fun release(keepLog: Boolean = false) {
+        requestGen++
         val cb = callback
         callback = null
         if (cb != null) {

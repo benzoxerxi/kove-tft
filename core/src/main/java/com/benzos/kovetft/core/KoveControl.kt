@@ -109,13 +109,27 @@ object KoveControl {
         return binary(0x01, 0x0C, payload)
     }
 
-    /** Exact OEM sequence sent on 17818 accept: TUC GET, fw version, device type, link info. */
-    fun bootstrapInitial(name: String = "KoveTFT"): List<ByteArray> = listOf(
-        jsonEnvelope("{\"msg_id\":27,\"func\":\"TUC\",\"act\":\"GET\"}"),
-        binary(0x01, 0x01),                 // requestFirmwareVersion
-        binary(0x01, 0x17, byteArrayOf(0x00, 0x00, 0x00, 0x02)), // sendDeviceType = phone
-        linkInfo(name),                     // sendLinkInfo (256B)
-    )
+    /** Opening query sent immediately when the dash connects to 17818. */
+    fun openingQuery(): ByteArray = jsonEnvelope("{\"msg_id\":27,\"func\":\"TUC\",\"act\":\"GET\"}")
+
+    /**
+     * Reference ThinkerRide control handshake (MOTO-HUB / KoveMirror capture): sent ~100 ms
+     * after the dash's first control packet. Byte-for-byte layout:
+     * 01 01 (fw) + 01 17 deviceType=2 + 01 12 identity(256B) + 01 0E (product) + 01 11 (mac),
+     * followed by the two INSIDENAVI queries.
+     */
+    fun bootstrapInitial(name: String = "rider@kovetft.app"): List<ByteArray> {
+        val identity = name.toByteArray(StandardCharsets.UTF_8).copyOf(256)
+        return listOf(
+            binary(0x01, 0x01),
+            binary(0x01, 0x17, byteArrayOf(0x00, 0x00, 0x00, 0x02)),
+            binary(0x01, 0x12, identity),
+            binary(0x01, 0x0E),
+            binary(0x01, 0x11),
+            jsonEnvelope("{\"msg_id\":27,\"func\":\"INSIDENAVI\",\"query\":2}"),
+            jsonEnvelope("{\"msg_id\":27,\"func\":\"INSIDENAVI\",\"query\":1}"),
+        )
+    }
 
     /** Sent after firmware version reply (or fallback): product type, MAC, nav status queries. */
     fun afterFirmware(): List<ByteArray> = listOf(

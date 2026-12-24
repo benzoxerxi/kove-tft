@@ -7,7 +7,23 @@ Open-source Android toolkit for working with the **Kove 525X TFT** cluster:
 - **TFT Navigation mode** — our own map (maps.benzos.uk) rendered on a private 800×480
   virtual display and encoded to the dash; the phone screen can be locked or off
 - **TFT screen mirroring** — phone screen over the bike's local-only Wi-Fi AP (H.264, 800×480@30fps)
+- **Incoming call banner on the TFT** — in TFT Navigation mode the dash shows the caller
+  (name/number) while phone-side answer/end keeps working; cluster-button answer/decline
+  is wired but unverified on the 525X (see `docs/PROTOCOL.md` §6)
 - **QR pairing** — reads the dashboard's SoftAP QR and fills SSID + password
+
+## 0.9.1 highlights
+
+- Reference ThinkerRide handshake on 17818 (`01 01`, `01 17`, `01 12` identity, `01 0E`,
+  `01 11`, `INSIDENAVI 2/1`) sent ~120 ms after the dash's first packet, with per-packet
+  delivery accounting and a 3 s fallback
+- Encoder capped at 30 fps (`KEY_MAX_FPS_TO_ENCODER`) so the dash decoder is not overrun
+- BLE writes serialised through a 250 ms paced queue; `ffe3` notifications subscribed;
+  `MUSIC` button frames routed to the media handler from every transport
+- Video drain loop survives a failed socket write; teardown joins encoder threads before
+  releasing codec/surfaces; stale GATT callbacks ignored
+- Privacy: caller numbers are logged masked, contact names never written to logs;
+  debug builds never compile remote-ingest credentials
 
 The repository contains a reusable library module (`:core`) and a demo app (`:app`).
 

@@ -60,6 +60,7 @@ class KoveTftService : Service() {
         super.onCreate()
         KoveBle.init(applicationContext)
         KoveRemote.start(applicationContext)
+        KoveCall.start(applicationContext)
         createChannel()
         KoveBle.onUpdate = { updateNotification() }
         KoveMirror.onUpdate = { updateNotification() }
@@ -115,7 +116,13 @@ class KoveTftService : Service() {
                 KoveMirror.stop()
                 startForegroundCompat(buildNotification(), media = false)
             }
-            else -> startForegroundCompat(buildNotification(), media = false)
+            else -> {
+                startForegroundCompat(buildNotification(), media = false)
+                if (intent == null && !KoveBle.connected && !KoveBle.connecting &&
+                    KoveBle.hasScanPermissions(this) && KoveBle.lastDeviceAddress.isNotBlank()) {
+                    KoveBle.connectLast()
+                }
+            }
         }
         updateNotification()
         return START_STICKY
@@ -195,7 +202,10 @@ class KoveTftService : Service() {
                 startForeground(NOTIF_ID, n)
             }
         } catch (_: Exception) {
-            try { startForeground(NOTIF_ID, n) } catch (_: Exception) { }
+            try { startForeground(NOTIF_ID, n) } catch (_: Exception) {
+                LogStore.add("ERR", "startForeground failed twice — stopping service")
+                stopSelf()
+            }
         }
     }
 
