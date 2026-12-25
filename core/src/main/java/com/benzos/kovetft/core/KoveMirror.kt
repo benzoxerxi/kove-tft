@@ -59,6 +59,8 @@ object KoveMirror {
 
     /** True when the current session is TFT Navigation (own WebView map, no phone screen capture). */
     var navMode by mutableStateOf(false)
+    var aaMode by mutableStateOf(false)
+    private var aaReceiver: io.motohub.android.aa.AaReceiver? = null
         private set
     private var navLat = 0.0
     private var navLon = 0.0
@@ -141,6 +143,7 @@ object KoveMirror {
     fun start(ctx: Context, proj: MediaProjection, ssid: String, password: String) {
         stopInternal(releaseWifi = true)
         navMode = false
+        aaMode = false
         appCtx = ctx.applicationContext
         wifiSsid = ssid.trim()
         wifiPassword = password
@@ -280,6 +283,81 @@ object KoveMirror {
         )
     }
 
+    /** Start Android Auto mode: AA's decoded H.264 renders straight onto the encoder input surface. */
+    fun startAa(ctx: Context, ssid: String, password: String) {
+        stopInternal(releaseWifi = true)
+        navMode = false
+        aaMode = true
+        appCtx = ctx.applicationContext
+        wifiSsid = ssid.trim()
+        wifiPassword = password
+        projection = null
+        running.set(true)
+        active = true
+        frames = 0
+        lastError = ""
+        handshakeDone = false
+        handshakeScheduled.set(false)
+        activationWarned = false
+        executor = Executors.newCachedThreadPool()
+        controlConnected = false
+        videoConnected = false
+        heartbeatConnected = false
+        wifiConnected = false
+        firmwareVersion = ""
+        tucValue = ""
+        tucsValue = null
+        productForm = null
+        dashMac = ""
+        versionSeen = false
+        fillActive = false
+        status = "starting Android Auto"
+        log("MIRROR", "AA SESSION START target=${W}x${H} ssid='${wifiSsid}'")
+        KoveBle.sendMirrorFlags()
+        notifyUi()
+        KoveWifi.connectLocal(
+            ctx = ctx,
+            rawSsid = wifiSsid,
+            password = password,
+            onReady = { _network, ip ->
+                if (!running.get()) return@connectLocal
+                wifiConnected = true
+                log("MIRROR", "Wi-Fi ready ip=$ip → starting AA servers")
+                state("Wi-Fi ready ($ip) · ANDROID AUTO")
+                startServers(ip)
+                startEncoder()
+            },
+            onLost = {
+                wifiConnected = false
+                log("MIRROR", "Wi-Fi lost during Android Auto")
+                closeClientSockets()
+                state("Wi-Fi lost · waiting/reconnect or stop")
+                notifyUi()
+            },
+            onError = { msg -> handleWifiFailure(msg) },
+        )
+    }
+
+    private fun startAaReceiver(ctx: Context, surface: Surface) {
+        try {
+            val profile = io.motohub.android.androidauto.AndroidAutoCapabilityProfiles.fallback()
+            val r = io.motohub.android.aa.AaReceiver(
+                context = ctx,
+                encoderSurface = surface,
+                log = { msg -> log("AA", msg) },
+                onVideoReady = { log("AA", "first AA video frame on encoder surface") },
+                onSessionEnded = { clean, userExit -> log("AA", "session ended clean=$clean userExit=$userExit") },
+                mapTouchToSource = { x, y -> x to y },
+                capabilityProfile = profile,
+            )
+            aaReceiver = r
+            val ok = r.start()
+            log("AA", "AaReceiver.start()=$ok (listening :${io.motohub.android.aa.AaReceiver.listeningPort}, dialing AA head-unit server :5277)")
+        } catch (e: Exception) {
+            log("ERR", "AA start failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
     private fun handleWifiFailure(msg: String) {
         if (!running.get() && !active) return
         lastError = msg
@@ -309,6 +387,7 @@ object KoveMirror {
         try { projection?.stop() } catch (_: Exception) { }
         projection = null
         navMode = false
+        aaMode = false
         try { executor.shutdownNow() } catch (_: Exception) { }
         wifiConnected = false
         controlConnected = false
@@ -441,6 +520,7 @@ object KoveMirror {
                 val chunk = tmp.copyOf(n)
                 val isHeartbeat = n >= 6 && chunk[0].toInt() == 0x02 && chunk[1].toInt() == 0x01 &&
                     chunk[2].toInt() == 0 && chunk[3].toInt() == 0 && chunk[4].toInt() == 0 && chunk[5].toInt() == 0
+                if (isHeartbeat && n > 6) log("CTRL", "RX heartbeat chunk ${n}b (~${n / 6} probes)")
                 if (!isHeartbeat) log("CTRL", "RX RAW ${n}b ${hex(chunk, 64)}")
                 if (!handshakeDone && handshakeScheduled.compareAndSet(false, true)) {
                     // Delay 120 ms after the dash's first control packet, on a worker thread — never on main.
@@ -799,7 +879,7 @@ object KoveMirror {
     private fun startEncoder() {
         if (codec != null) return
         val proj = projection
-        if (!navMode && proj == null) { log("ERR", "startEncoder: projection null"); return }
+        if (!navMode && !aaMode && proj == null) { log("ERR", "startEncoder: projection null"); return }
         main.post {
             if (!running.get() || codec != null) return@post
             try {
@@ -824,7 +904,15 @@ object KoveMirror {
                 c.start()
                 codec = c
                 inputSurface = surface
-                if (navMode) {
+                if (aaMode) {
+                    val cctx = appCtx
+                    if (cctx == null) {
+                        log("ERR", "AA: app context missing")
+                        lastError = "AA context missing"
+                    } else {
+                        startAaReceiver(cctx, surface)
+                    }
+                } else if (navMode) {
                     val cctx = appCtx
                     if (cctx == null) {
                         log("ERR", "NAV: app context missing")
@@ -964,6 +1052,8 @@ object KoveMirror {
     }
 
     private fun stopEncoder() {
+        try { aaReceiver?.stop() } catch (_: Exception) { }
+        aaReceiver = null
         try { navPresentation?.stop() } catch (_: Exception) { }
         navPresentation = null
         try { fillScaler?.release() } catch (_: Exception) { }

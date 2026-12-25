@@ -120,7 +120,6 @@ class MainActivity : ComponentActivity() {
         K.day = prefs.getBoolean("day_mode", false)
         KoveBle.init(applicationContext)
         KoveMirror.setFill(prefs.getBoolean("fill_screen", false))
-        KoveRemote.configure(BuildConfig.KOVE_INGEST_URL, BuildConfig.KOVE_INGEST_KEY, BuildConfig.VERSION_NAME)
         KoveRemote.start(applicationContext)
         setContent {
             MaterialTheme(
@@ -2188,6 +2187,10 @@ private fun MapHomeScreen(
                     MapMenuRow("Mirror", "Wi-Fi screen mirroring & QR") { showMenu = false; onOpenTab("mirror") }
                     MapMenuRow("Console", "BLE & navigation logs") { showMenu = false; onOpenTab("console") }
                     MapMenuRow("Info", "Telemetry & app info") { showMenu = false; onOpenTab("info") }
+                    MapMenuRow(
+                        "Android Auto",
+                        "Beta: AA on TFT via head-unit server",
+                    ) { showMenu = false; KoveTftService.startAa(ctx, ssid.trim(), pass) }
                     MapMenuRow(
                         "Call alerts",
                         if (KoveCall.hasBasePermissions(ctx)) "Incoming calls on TFT" else "Tap to allow phone & call access",

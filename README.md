@@ -1,5 +1,8 @@
 # Kove TFT
 
+> **Download the latest APK:** [Releases — `kove-tft.apk`](https://github.com/benzoxerxi/kove-tft/releases/latest)
+> (debug-signed demo build, no telemetry/ingest credentials; always the newest release at the top)
+
 Open-source Android toolkit for working with the **Kove 525X TFT** cluster:
 
 - **BLE live telemetry** — speed, odometer, trip, fuel/range, tyre pressure, firmware, TUC state
@@ -10,7 +13,22 @@ Open-source Android toolkit for working with the **Kove 525X TFT** cluster:
 - **Incoming call banner on the TFT** — in TFT Navigation mode the dash shows the caller
   (name/number) while phone-side answer/end keeps working; cluster-button answer/decline
   is wired but unverified on the 525X (see `docs/PROTOCOL.md` §6)
+- **Android Auto (beta)** — an embedded Android Auto Projection receiver (loopback to the
+  phone's Android Auto "head unit server") renders Google Maps / media on the TFT; see below
 - **QR pairing** — reads the dashboard's SoftAP QR and fills SSID + password
+
+## 0.9.9 highlights
+
+- **Android Auto receiver embedded** (AGPL-3.0, ported from MOTO-HUB / headunit-revived):
+  `MENU → Android Auto` connects to Android Auto's head-unit server (`127.0.0.1:5277`), runs the
+  AAP TLS handshake + service discovery, and decodes AA's H.264 onto the 800×480 encoder surface
+  so the dash shows Android Auto over the existing 15456 stream. View-only for now.
+- **Intercom buttons as input** — FreedConn-style intercoms send standard AVRCP media keys
+  (`MEDIA_PLAY`, `NEXT`, `PREVIOUS`); the app can hold an active `MediaSession` and capture them
+  (verified on a FreedConn Hero; also AVRCP absolute volume for the long-press rocker).
+- Diagnostics: GATT service/characteristic inventory in the log, heartbeat chunk logging,
+  caller numbers masked, contact names never logged.
+- AGPL-3.0 license (see License below).
 
 ## 0.9.1 highlights
 
@@ -207,4 +225,11 @@ See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the protocol details verified on 
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+**GNU Affero General Public License v3.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+The Android Auto Projection receiver (`core/src/main/java/io/motohub/...`) is ported from
+[headunit-revived](https://github.com/andreknieriem/headunit-revived) via
+[MOTO-HUB](https://github.com/vincenzobpt/MOTO-HUB) (AGPL-3.0). The Android Auto head-unit TLS
+identity in `core/src/main/res/raw/` comes from headunit-revived (AGPL-3.0). If you redistribute
+this app or run a modified version as a network service, publish the complete corresponding
+source under the same license and keep the `NOTICE` attributions.

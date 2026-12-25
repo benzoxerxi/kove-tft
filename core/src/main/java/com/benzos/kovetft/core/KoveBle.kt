@@ -348,6 +348,22 @@ object KoveBle {
         override fun onServicesDiscovered(g: BluetoothGatt, discoveryStatus: Int) {
             if (g !== gatt) return
             log("SYS", "onServicesDiscovered status=$discoveryStatus (${g.services.size} services)")
+            try {
+                for (svc in g.services) {
+                    val chars = svc.characteristics.joinToString(",") { c ->
+                        val pr = c.properties
+                        val f = buildString {
+                            if (pr and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) append("n")
+                            if (pr and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) append("i")
+                            if (pr and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) append("w")
+                            if (pr and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) append("W")
+                            if (pr and BluetoothGattCharacteristic.PROPERTY_READ != 0) append("r")
+                        }
+                        c.uuid.toString().takeLast(12).take(8) + ":" + f
+                    }
+                    log("SYS", "GATT svc ${svc.uuid} chars=[$chars]")
+                }
+            } catch (_: Exception) { }
             if (discoveryStatus != BluetoothGatt.GATT_SUCCESS) {
                 main.post { fail("Service discovery failed ($discoveryStatus)") }
                 return

@@ -1,0 +1,59 @@
+Kove TFT
+========
+
+Copyright (C) 2026 Kove TFT contributors.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License, version 3, as published by
+the Free Software Foundation. See the LICENSE file for the full text.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+--------------------------------------------------------------------------------
+Why AGPL-3.0
+--------------------------------------------------------------------------------
+
+The embedded Android Auto Projection receiver (package `io.motohub.android.aa`
+and the supporting `io.motohub.android.androidauto` / `io.motohub.android.session`
+helpers, plus the generated protobuf classes under `aa/proto/`) is ported from
+AGPLv3-licensed code. Under that license the combined work is distributed under
+the AGPL-3.0. Anyone who redistributes this app, or runs a modified version as a
+network-accessible service, must make the complete corresponding source
+available under the same license and preserve the copyright and attribution
+notices in this file.
+
+--------------------------------------------------------------------------------
+Incorporated code
+--------------------------------------------------------------------------------
+
+MOTO-HUB — AGPL-3.0
+  The Android Auto receiver glue (`io.motohub.android.aa`: AAP transport, TLS
+  handshake, message reading/handling, H.264 decoder, service discovery, input
+  channel, generated protobuf classes) is adapted from MOTO-HUB's receiver,
+  Copyright (C) 2026 Vincenzo Buonomano and the MOTO-HUB contributors.
+    Upstream: https://github.com/vincenzobpt/MOTO-HUB
+
+headunit-revived ("Open Headunit") — AGPL-3.0
+  The AAP stack traces back to headunit-revived by Andre Knieriem, itself
+  described by its author as a revived version of the original "headunit" by
+  Michael Reid. Original work Copyright (C) the headunit lineage authors and
+  their respective contributors. Licensed under AGPL-3.0.
+    Upstream: https://github.com/andreknieriem/headunit-revived
+    Original: https://github.com/mikereidis/headunit
+
+  The Android Auto head-unit TLS identity in `res/raw/aa_cert` and
+  `res/raw/aa_identity_data` is taken from headunit-revived (AGPL-3.0).
+
+Individual ported files carry their original SPDX headers alongside this
+attribution; the AGPLv3 obligations are unchanged by that.
+
+--------------------------------------------------------------------------------
+Third-party dependencies (fetched at build time, not vendored)
+--------------------------------------------------------------------------------
+
+Everything else the project builds against — the AndroidX and Jetpack Compose
+libraries, Kotlin, kotlinx-coroutines, Protobuf Java, ZXing, CameraX — is
+resolved at build time from public repositories and is not redistributed in this
+repository. Those components remain under their own licenses.

@@ -25,6 +25,8 @@ dependencies {
     // State holders on the BLE / mirror objects use Compose runtime State (not UI).
     api("androidx.compose.runtime:runtime:1.7.6")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("com.google.protobuf:protobuf-java:3.25.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
